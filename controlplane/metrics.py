@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from .store import documents, stamp, heartbeat, ClosingConnection
+from .store import documents, stamp, heartbeat, ClosingConnection, enable_wal
 from . import resources
 from fastapi import HTTPException
 
@@ -39,7 +39,7 @@ def key(target):
 def connect(web):
     c = sqlite3.connect(web.DATA_DIR / 'metrics.db', timeout=15, factory=ClosingConnection)
     c.row_factory = sqlite3.Row
-    c.execute('PRAGMA journal_mode=WAL')
+    enable_wal(c)
     c.execute('''CREATE TABLE IF NOT EXISTS buckets(resource TEXT NOT NULL, period INTEGER NOT NULL,
                  at INTEGER NOT NULL, inbound REAL, outbound REAL, count INTEGER NOT NULL,
                  PRIMARY KEY(resource,period,at))''')
@@ -269,6 +269,29 @@ def dispatch(web, jobs):
                 c.execute('UPDATE v2_events SET job_id=?,detail=? WHERE id=?', ('failed' if terminal else None,json.dumps(detail),event['id']))
 
 
+def deliver_pending(web, sender):
+    with web.db() as c:
+        deliveries = c.execute('SELECT * FROM v2_deliveries WHERE delivered=0 AND attempts<5 AND next_at<=?', (time.time(),)).fetchall()
+    for row in deliveries:
+        # Reserve this receipt before I/O so overlapping workers cannot both send it.
+        lease = time.time()+90
+        with web.db() as c:
+            claimed = c.execute('''UPDATE v2_deliveries SET next_at=?
+                                   WHERE id=? AND attempts=? AND next_at=? AND delivered=0''',
+                                (lease,row['id'],row['attempts'],row['next_at'])).rowcount
+        if not claimed:
+            continue
+        delivered = sender(row['message'])
+        delay = max(getattr(delivered,'retry_after',0), min(3600,60*2**row['attempts']))
+        with web.db() as c:
+            saved = c.execute('''UPDATE v2_deliveries SET delivered=?,attempts=attempts+1,next_at=?
+                                 WHERE id=? AND attempts=? AND next_at=? AND delivered=0''',
+                              (int(bool(delivered)),time.time()+delay,row['id'],row['attempts'],lease)).rowcount
+            if saved:
+                c.execute('INSERT OR REPLACE INTO delivery_feedback VALUES(?,?,?)',
+                          (row['id'],getattr(delivered,'error',''),stamp()))
+
+
 def run_once(web, jobs, sender):
     heartbeat(web, 'monitor')
     rules = documents(web, 'rule')
@@ -297,15 +320,6 @@ def run_once(web, jobs, sender):
         if rule['payload']['targets'] and all(key(t) in ends for t in rule['payload']['targets']):
             evaluate(web, jobs, rule, min(ends[key(t)] for t in rule['payload']['targets']))
     dispatch(web, jobs)
-    with web.db() as c:
-        deliveries = c.execute('SELECT * FROM v2_deliveries WHERE delivered=0 AND attempts<5 AND next_at<=?', (time.time(),)).fetchall()
-    for row in deliveries:
-        delivered = sender(row['message'])
-        with web.db() as c:
-            delay = max(getattr(delivered,'retry_after',0), min(3600,60*2**row['attempts']))
-            c.execute('INSERT OR REPLACE INTO delivery_feedback VALUES(?,?,?)',
-                      (row['id'],getattr(delivered,'error',''),stamp()))
-            c.execute('UPDATE v2_deliveries SET delivered=?,attempts=attempts+1,next_at=? WHERE id=?',
-                      (int(bool(delivered)), time.time()+delay, row['id']))
+    deliver_pending(web, sender)
     heartbeat(web, 'monitor', json.dumps({'targets': len(targets), 'errors': errors})[:10000])
     return len(targets)

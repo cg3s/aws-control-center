@@ -5,16 +5,16 @@ import {attempt, ErrorBox, taskKindLabel, useRemote, useTaskSubmission} from './
 import {ImportKey} from './InstanceAccess';
 import {FirewallFields} from './FirewallFields';
 
-type Catalog = {bundles?: {id: string; name: string; price_usd_per_month: number}[]; blueprints?: {id: string; name: string}[]; zones?: string[];
+export type Catalog = {bundles?: {id: string; name: string; price_usd_per_month: number}[]; blueprints?: {id: string; name: string}[]; zones?: string[];
   subnets?: {SubnetId: string; VpcId: string; AvailabilityZone: string}[]; security_groups?: {GroupId: string; GroupName: string; VpcId: string}[];
   instance_types?: {InstanceType: string}[]; images?: {ImageId: string; Name: string}[]; key_pairs?: {KeyName: string}[]; launch_templates?: {LaunchTemplateId: string; LaunchTemplateName: string}[]};
 type Values = {names: string; launch: object; tags_json?: string; [key: string]: unknown};
-export function Create({filters, refresh, epoch}: {filters: Filters; refresh: () => void; epoch: number}) {
-  const [service, setService] = useState('ec2'), [mode, setMode] = useState('form'), [catalog, setCatalog] = useState<Catalog>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [reload, setReload] = useState(0);
+export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmitted: () => void; epoch: number}) {
+  const [service, setService] = useState(filters.service==='lightsail'?'lightsail':'ec2'), [mode, setMode] = useState('form'), [catalog, setCatalog] = useState<Catalog>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [reload, setReload] = useState(0);
   const [form] = Form.useForm();
   const [importOpen,setImportOpen] = useState(false);
   const templates = useRemote<{items: Configuration[]}>('/configurations?kind=bootstrap', epoch);
-  const jobs = useTaskSubmission(() => {form.resetFields([['launch', 'root_password']]); refresh();});
+  const jobs = useTaskSubmission(onSubmitted);
   const specific = filters.region !== 'all';
   const rootLogin = Form.useWatch(['launch', 'root_login'], form);
   const firewallRules = Form.useWatch(['launch', 'firewall_rules'], form);

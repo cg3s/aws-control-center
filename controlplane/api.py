@@ -38,6 +38,15 @@ def register(web):
         web.check_region(region)
         return {'items':interfaces(web.client(profile,'ec2',region),instance)}
 
+    @router.get('/ec2/interfaces/network-context')
+    def interface_network_context(profile: str, region: str, instance: str, interface: str):
+        from .firewall import interface_state, network_context
+        if profile not in resources.enabled_profiles(web):
+            raise HTTPException(400,'请选择已启用的账户')
+        web.check_region(region)
+        api = web.client(profile,'ec2',region)
+        return network_context(web,api,interface_state(api,instance,interface))
+
     @router.get('/boot-records')
     def boot_history(profile: str, region: str, instance: str):
         if profile not in resources.enabled_profiles(web):
@@ -49,7 +58,12 @@ def register(web):
             items = c.execute("""SELECT *, 'initial' AS attempt FROM boot_records WHERE resource=?
                                  UNION ALL SELECT * FROM boot_attempts WHERE resource=?
                                  ORDER BY started_at DESC LIMIT 100""",(key,key)).fetchall()
-        return {'items':[dict(r) for r in items]}
+            probe = c.execute("""SELECT status,result,error FROM v2_items WHERE kind='guest_firewall'
+                AND json_extract(target,'$.partition')=? AND json_extract(target,'$.account_id')=?
+                AND json_extract(target,'$.region')=? AND json_extract(target,'$.instance')=?
+                ORDER BY rowid DESC LIMIT 1""", (partition,account,region,instance)).fetchone()
+        guest = dict(probe) | {'result':json.loads(probe['result'])} if probe else None
+        return {'items':[dict(r) for r in items], 'guest_firewall':guest}
 
     @router.get('/account-health')
     def account_health(profile: str):

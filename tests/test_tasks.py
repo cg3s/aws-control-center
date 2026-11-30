@@ -44,6 +44,72 @@ def test_ssm_boot_verification_records_real_exit_code(control):
     assert len(rows)==1 and rows[0]['boot_id']==boot_id
 
 
+def test_reboot_waits_for_new_guest_id_even_with_same_boot_timestamp(control):
+    web, client, _, aws = control
+    instance = 'i-0123456789abcdef0'
+    version = '4'*64
+    old_boot = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    new_boot = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    resource = 'aws/123456789012/us-east-1/ec2/'+instance
+    with web.db() as db:
+        db.execute('INSERT INTO boot_versions VALUES(?,?)',(resource,version))
+        db.execute('INSERT INTO boot_records VALUES(?,?,?,?,?,?,?)',
+                   (resource,old_boot,version,'2026-01-01T00:00:00Z','2026-01-01T00:00:01Z','failed',42))
+    task = enqueue(web, request('reboot','ec2'))
+    assert web.control_jobs.run_once()
+    aws.reboot_instances.assert_called_once_with(InstanceIds=[instance])
+    aws.send_command.return_value = {'Command':{'CommandId':'cmd-old'}}
+    ready(web,task['id'])
+    assert web.control_jobs.run_once()
+    now = int(time.time())+1
+    aws.get_command_invocation.return_value = {'Status':'Failed','ResponseCode':1,'StandardOutputContent':
+        f'AWSCC_GUEST_BOOT {old_boot} {now}\nstatus: error\nAWSCC_INIT_FAILED\n'}
+    ready(web,task['id'])
+    assert web.control_jobs.run_once()
+    item = web.control_jobs.detail(task['id'])['items'][0]
+    assert item['status']=='verifying' and 'ssm_command' not in item['result']
+
+    aws.send_command.return_value = {'Command':{'CommandId':'cmd-new'}}
+    ready(web,task['id'])
+    assert web.control_jobs.run_once()
+    aws.get_command_invocation.return_value = {'Status':'Success','ResponseCode':0,'StandardOutputContent':
+        f'AWSCC_GUEST_BOOT {new_boot} {now}\n'
+        f'boot_id={new_boot} version={version} boot_time={now}\nstatus=succeeded instance_id={instance}\n'
+        'started_at=2026-01-01T00:00:02Z ended_at=2026-01-01T00:00:03Z exit_code=0\n'}
+    ready(web,task['id'])
+    assert web.control_jobs.run_once()
+    item = web.control_jobs.detail(task['id'])['items'][0]
+    assert item['status']=='succeeded' and item['result']['boot_id']==new_boot
+    aws.reboot_instances.assert_called_once()
+    result = client.get('/api/boot-records?profile=default&region=us-east-1&instance='+instance)
+    assert {r['boot_id'] for r in result.json()['items']}=={old_boot,new_boot}
+
+
+def test_boot_verification_reports_cloud_init_failure(control):
+    web, _, _, aws = control
+    task = enqueue(web, request('bootstrap_verify','ec2'))
+    aws.send_command.return_value = {'Command':{'CommandId':'cmd-1'}}
+    assert web.control_jobs.run_once()
+    ready(web,task['id'])
+    aws.get_command_invocation.return_value = {'Status':'Failed','ResponseCode':1,'StandardOutputContent':
+        'AWSCC_GUEST_BOOT aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa 1000\nstatus: error\nAWSCC_INIT_FAILED\n'}
+    assert web.control_jobs.run_once()
+    result = web.control_jobs.detail(task['id'])['items'][0]
+    assert result['status']=='failed'
+    assert result['result']['bootstrap_status']=='cloud-init 首次初始化失败'
+
+
+def test_boot_verification_stops_if_instance_terminates_after_enqueue(control):
+    web, _, _, aws = control
+    task = enqueue(web, request('bootstrap_verify','ec2'))
+    guest = aws.describe_instances.return_value['Reservations'][0]['Instances'][0]
+    guest['State']['Name'] = 'terminated'
+    assert web.control_jobs.run_once()
+    result = web.control_jobs.detail(task['id'])['items'][0]
+    assert result['status']=='failed' and result['result']['state']=='terminated'
+    aws.send_command.assert_not_called()
+
+
 def test_preview_confirmation_idempotency_and_eventual_state(control):
     web, c, h, aws = control
     data = request()

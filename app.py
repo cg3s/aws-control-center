@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
-from controlplane.store import ClosingConnection
+from controlplane.store import ClosingConnection, enable_wal
 from controlplane.resources import enabled_profiles
 
 ROOT = Path(__file__).resolve().parent
@@ -58,13 +58,12 @@ async def safe_validation_error(request: Request, exc: RequestValidationError):
 def db():
     c = sqlite3.connect(DB_PATH, timeout=10, factory=ClosingConnection)
     c.row_factory = sqlite3.Row
-    c.execute('PRAGMA journal_mode=WAL')
-    c.execute('PRAGMA busy_timeout=10000')
     return c
 
 
 def initialize_db():
     with db() as c:
+        enable_wal(c)
         c.execute('CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expiry INTEGER NOT NULL)')
         c.execute('CREATE TABLE IF NOT EXISTS attempts (ip TEXT PRIMARY KEY, count INTEGER NOT NULL, window_start INTEGER NOT NULL, locked_until INTEGER NOT NULL)')
         c.execute('''CREATE TABLE IF NOT EXISTS audit (
@@ -369,7 +368,8 @@ def logout(request: Request, response: Response):
 def config():
     profiles = available_profiles()
     enabled = enabled_profiles(sys.modules[__name__], profiles)
-    return {'profiles': profiles, 'active_profile': active_profile(enabled), 'regions': REGIONS, 'live_test': LIVE_TEST}
+    return {'profiles': profiles, 'enabled_profiles': enabled, 'active_profile': active_profile(enabled),
+            'regions': REGIONS, 'live_test': LIVE_TEST}
 
 
 @app.get('/api/accounts', dependencies=[Depends(auth)])
@@ -822,7 +822,8 @@ def forget_account_reports(c, alias):
 def pending_live_runs(c, alias):
     return c.execute("""SELECT r.id FROM live_runs r JOIN v2_jobs j ON j.request_key='live/'||r.id||'/create'
                         JOIN v2_items i ON i.job_id=j.id AND (i.status NOT IN ('failed','canceled') OR
-                          json_extract(i.result,'$.instance_id') IS NOT NULL)
+                          json_extract(i.result,'$.instance_id') IS NOT NULL OR
+                          json_extract(r.inventory,'$.owned_group') IS NOT NULL)
                         WHERE r.profile=? AND r.cleanup NOT LIKE '已核实%' LIMIT 1""",(alias,)).fetchone()
 
 

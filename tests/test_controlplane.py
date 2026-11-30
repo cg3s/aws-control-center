@@ -142,7 +142,9 @@ def test_activate_and_disable_configured_profiles(control, monkeypatch):
     client.post('/api/account-settings', headers=headers, json={'profile': 'production', 'enabled': False})
     assert client.get('/api/config').json()['active_profile'] is None
     assert client.post('/api/key-accounts/activate', headers=headers, json={'alias': 'production'}).status_code == 409
-    assert client.get('/api/config').json()['profiles'] == ['staging', 'production']
+    config = client.get('/api/config').json()
+    assert config['profiles'] == ['staging', 'production']
+    assert config['enabled_profiles'] == ['staging']
 
 
 def test_scoped_task_cancel_and_audit(control, monkeypatch):

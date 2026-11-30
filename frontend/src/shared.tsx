@@ -22,7 +22,9 @@ export function useRemote<T>(path: string | null, epoch = 0) {
 }
 export function ErrorBox({error}: {error?: string}) { return error ? <Alert type="error" showIcon message={error} className="section"/> : null; }
 
-export function taskKindLabel(kind: string) { return kind === 'rotate_ip' ? '更换动态公网 IPv4' : kind; }
+export function taskKindLabel(kind: string) {
+  return ({rotate_ip: '更换动态公网 IPv4', guest_firewall: '核验系统防火墙'} as Record<string,string>)[kind] ?? kind;
+}
 
 type PreviewItem = {
   kind: string;
@@ -33,7 +35,7 @@ type PreviewItem = {
   open_cidrs?: string[];
   template_userdata?: string;
   launch_summary?: Record<string,unknown>;
-  quota_check?: {name:string;remaining:number|null;unit:string;checked_at:string};
+  quota_check?: {name:string;remaining:number|null;unit:string;checked_at:string;stale?:boolean};
   firewall_rules?: {protocol: string; from_port: number; to_port: number; cidr: string}[];
 };
 export type Preview = {preview_id: string; confirmation: string; items: PreviewItem[]; note: string};
@@ -76,7 +78,8 @@ export function useTaskSubmission(done: () => void) {
       rowExpandable: x => !!(x.before || x.firewall_rules?.length || x.quota_check || x.launch_summary),
       expandedRowRender: x => <>
         {x.launch_summary && <pre className="detail">{JSON.stringify(x.launch_summary,null,2)}</pre>}
-        {x.quota_check && <div>{x.quota_check.name} · 剩余 {x.quota_check.remaining ?? '未知'} {x.quota_check.unit} · {x.quota_check.checked_at}</div>}
+        {x.quota_check && <div>{x.quota_check.name} · 剩余 {x.quota_check.remaining ?? '未知'} {x.quota_check.unit} · {x.quota_check.checked_at}
+          {x.quota_check.stale?' · 缓存已过期，以 AWS 响应为准':''}</div>}
         {x.before != null && <pre className="detail">{JSON.stringify(x.before, null, 2)}</pre>}
         {x.firewall_rules?.map((rule, index) => <div key={index}>
           {rule.protocol.toUpperCase()} {rule.from_port}{rule.to_port !== rule.from_port ? `–${rule.to_port}` : ''} · {rule.cidr}

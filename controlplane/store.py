@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 from datetime import datetime, timezone
 
 
@@ -9,6 +10,23 @@ class ClosingConnection(sqlite3.Connection):
             return super().__exit__(*args)
         finally:
             self.close()
+
+
+def enable_wal(connection):
+    # SQLite can return BUSY immediately when several processes try to switch
+    # a fresh database from the default journal to WAL at the same time.
+    deadline = time.monotonic()+10
+    while True:
+        try:
+            if connection.execute('PRAGMA journal_mode').fetchone()[0]!='wal':
+                connection.execute('PRAGMA journal_mode=WAL').fetchone()
+            return
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc,'sqlite_errorcode',0)
+            locked = (code & 0xff) in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) if code else 'locked' in str(exc).lower()
+            if not locked or time.monotonic()>=deadline:
+                raise
+            time.sleep(0.05)
 
 
 def stamp():

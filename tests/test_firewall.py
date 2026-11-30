@@ -97,3 +97,85 @@ def test_lightsail_ambiguous_firewall_update_is_read_back_without_resending(cont
     aws.get_instance_port_states.return_value = {'portStates': firewall.lightsail_ports(RULES)}
     assert firewall.lightsail_state(aws, aws, 'node', RULES, result) == 'succeeded'
     assert aws.put_instance_public_ports.call_count == 1
+
+
+def test_network_context_uses_main_route_table_and_reports_acl_denial(control):
+    _,client,_,aws = control
+    instance = 'i-0123456789abcdef0'
+    aws.describe_network_interfaces.return_value = {'NetworkInterfaces':[
+        {'NetworkInterfaceId':'eni-1','VpcId':'vpc-1','SubnetId':'subnet-1','Groups':[],
+         'Attachment':{'InstanceId':instance}}
+    ]}
+    aws.describe_route_tables.side_effect = [{'RouteTables':[]},{'RouteTables':[
+        {'RouteTableId':'rtb-1','Routes':[{'DestinationCidrBlock':'0.0.0.0/0','GatewayId':'igw-1','State':'active'}]}
+    ]}]
+    aws.describe_network_acls.side_effect = ClientError({'Error':{'Code':'UnauthorizedOperation'}},'DescribeNetworkAcls')
+    url = '/api/ec2/interfaces/network-context?profile=default&region=us-east-1&instance='+instance
+    assert client.get(url+'&interface=eni-no-match').status_code == 409
+    data = client.get(url+'&interface=eni-1').json()
+    assert data['route_table']['id']=='rtb-1' and data['route_table']['association']=='main'
+    assert data['network_acl'] is None and 'UnauthorizedOperation' in data['errors']['network_acl']
+    assert aws.describe_route_tables.call_args_list[0].kwargs['Filters'][1] == {'Name':'association.subnet-id','Values':['subnet-1']}
+    assert aws.describe_route_tables.call_args.kwargs['Filters'][1] == {'Name':'association.main','Values':['true']}
+
+
+def test_guest_firewall_reports_ssm_results_without_exposing_other_output(control):
+    web, client, _, aws = control
+    spec = request('guest_firewall','ec2')
+    instance = spec.items[0].target.instance
+    task = enqueue(web,spec)
+    aws.send_command.return_value = {'Command':{'CommandId':'cmd-firewall'}}
+    assert web.control_jobs.run_once()
+    assert aws.send_command.call_args.kwargs['InstanceIds'] == [instance]
+    assert 'nft list tables' in aws.send_command.call_args.kwargs['Parameters']['commands'][0]
+    ready(web,task['id'])
+    aws.get_command_invocation.side_effect = ClientError({'Error':{'Code':'InvocationDoesNotExist'}},'GetCommandInvocation')
+    assert web.control_jobs.run_once()
+    assert web.control_jobs.detail(task['id'])['status'] == 'running'
+    ready(web,task['id'])
+    aws.get_command_invocation.side_effect = None
+    aws.get_command_invocation.return_value = {'Status':'Success','ResponseCode':0,'StandardOutputContent':
+        'AWSCC_FIREWALL ufw active\nAWSCC_FIREWALL firewalld missing\nAWSCC_FIREWALL nftables configured\n'
+        'AWSCC_FIREWALL iptables unknown\nAWSCC_FIREWALL ip6tables empty\nUnexpected private detail\n'}
+    assert web.control_jobs.run_once()
+    assert aws.send_command.call_count == 1
+    response = client.get('/api/boot-records?profile=default&region=us-east-1&instance='+instance)
+    assert 'Unexpected private detail' not in response.text
+    probe = response.json()['guest_firewall']
+    assert probe['status'] == 'succeeded'
+    assert probe['result']['channel'] == 'ssm'
+    assert probe['result']['guest_firewall'] == {
+        'ufw':'active','firewalld':'missing','nftables':'configured','iptables':'unknown','ip6tables':'empty',
+    }
+
+
+def test_guest_firewall_without_authorized_channel_preserves_unknown_state(control):
+    web, _, _, aws = control
+    task = enqueue(web,request('guest_firewall','ec2'))
+    aws.send_command.side_effect = ClientError({'Error':{'Code':'AccessDeniedException'}},'SendCommand')
+    assert web.control_jobs.run_once()
+    item = web.control_jobs.detail(task['id'])['items'][0]
+    assert item['status'] == 'failed'
+    assert '未绑定 SSH' in item['result']['bootstrap_status']
+    assert 'guest_firewall' not in item['result']
+
+
+def test_firewall_preview_rejects_target_rule_changes(control):
+    web,_,_,aws = control
+    spec = request('firewall','ec2',security_group_ids=['sg-2'])
+    item = spec.items[0]
+    item.interface_id = 'eni-1'
+    aws.describe_network_interfaces.return_value = {'NetworkInterfaces':[
+        {'NetworkInterfaceId':'eni-1','VpcId':'vpc-1','SubnetId':'subnet-1','Groups':[{'GroupId':'sg-1'}],
+         'Attachment':{'InstanceId':item.target.instance}}
+    ]}
+    group = {'GroupId':'sg-2','VpcId':'vpc-1','IpPermissions':firewall.ec2_permissions(RULES)}
+    aws.describe_security_groups.return_value = {'SecurityGroups':[group]}
+    view = web.control_jobs.preview(spec,'tester')
+    assert view['items'][0]['before']['requested_group_rules'][0]['ingress']==firewall.group_rules([group])[0]['ingress']
+    spec.preview_id,spec.confirm = view['preview_id'],view['confirmation']
+    task = web.control_jobs.submit(spec,'tester')
+    group['IpPermissions'] = []
+    assert web.control_jobs.run_once()
+    assert web.control_jobs.detail(task['id'])['items'][0]['status']=='failed'
+    aws.modify_network_interface_attribute.assert_not_called()

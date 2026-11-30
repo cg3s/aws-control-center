@@ -1,9 +1,37 @@
 import hashlib
 import json
 import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Event
 from controlplane import store
 from controlplane.jobs import encode,request_fingerprint
 from test_tasks import request
+
+
+def test_wal_setup_retries_while_another_connection_holds_a_rollback_journal_reader(tmp_path):
+    path = tmp_path/'fresh.db'
+    started = Event()
+
+    def enable():
+        with closing(sqlite3.connect(path,timeout=0)) as conn:
+            started.set()
+            store.enable_wal(conn)
+            return conn.execute('PRAGMA journal_mode').fetchone()[0]
+
+    with closing(sqlite3.connect(path)) as reader, ThreadPoolExecutor(1) as pool:
+        reader.execute('CREATE TABLE marker(id INTEGER)')
+        reader.execute('BEGIN')
+        reader.execute('SELECT * FROM marker').fetchall()
+        operation = pool.submit(enable)
+        try:
+            assert started.wait(2)
+            time.sleep(0.12)
+            assert not operation.done()
+        finally:
+            reader.rollback()
+        assert operation.result(timeout=3)=='wal'
 
 
 def test_restore_pre_upgrade_database_and_resume_task(control,tmp_path,monkeypatch):

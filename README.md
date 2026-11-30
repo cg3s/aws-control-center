@@ -62,14 +62,16 @@ sudo awscc upgrade /path/to/aws-control-center
 
 开发机安装项目的 Python 依赖后，在仓库根目录执行 `python deploy/live_test.py`。启动器在同一终端管理 Web、监控和任务三个进程，默认监听 [本机联调台](http://127.0.0.1:8766)。开发数据在 `DATA_DIR/live-test`，默认管理员密码从其中的 `local-login.txt` 读取，也可以在启动前设置 `AWSCC_TEST_PASSWORD`。联调环境只列出在此环境绑定的凭据。远程部署通过 HTTPS 反代进入，并为三个进程一致设置 `AWSCC_LIVE_TEST=true`。
 
-1. 在“真实 AWS 联调”输入别名、12 位预期账户 ID、Access Key ID 和 Secret Access Key。密钥由服务端调用区域 STS 校验，网络和凭据错误会显示不同原因。若部署环境限制出站 HTTPS，需要让三个服务进程都能连接 AWS 区域端点。进入只读诊断区可逐项检查身份、账户信息、EC2 目录、配额、昨日账单、SSM 及请求 ID。
-2. 在测试账号的目标区域选已有子网、安全组、可用的 Ubuntu LTS 或 Amazon Linux 2023 AMI，以及与架构匹配的规格。需要 SSM 核验时，选择已启用 SSM Agent 的镜像和受管实例角色，并保证实例到 SSM 的网络通路；也可绑定已核对指纹、可读取 root 启动记录的 SSH 连接。登记演练后先核对资源并确认创建。选择到期自动终止时需保持监控和任务进程运行。
-3. 依次完成创建、重启、停机、启动。任务详情中应看到三次不同的 Boot ID、同一脚本版本和退出码。机内探针分别写入 `/var/lib/awscc/first-exercise` 与 `/var/lib/awscc/boot-exercise`。前者应有一行，后者应有三行。完成后预览清理、确认终止并复查磁盘，保留运行 ID 与结果。演练使用所选已有安全组。
+1. 在「AWS 账户 → 真实 AWS 联调」输入别名、12 位预期账户 ID、Access Key ID 和 Secret Access Key。密钥由服务端调用区域 STS 校验，网络和凭据错误会显示不同原因。若部署环境限制出站 HTTPS，需要让三个服务进程都能连接 AWS 区域端点。进入只读诊断区可逐项检查身份、账户信息、EC2 目录、配额、昨日账单、SSM 及请求 ID。
+2. 在目标区域选择子网和与镜像架构匹配的规格。可以复用同 VPC 的已有安全组，也可以勾选「创建演练专用安全组（仅出站）」。联调页可查找 Ubuntu 24.04 LTS 和 Amazon Linux 2023 的区域公开 AMI，并接受手填 AMI ID。专用组适合 SSM 核验，实例需有 SSM Agent、受管实例角色以及到 SSM 的网络通路。使用 SSH 核验时选择允许指定来源入站的已有安全组，并绑定经过主机指纹核对的连接。登记后先核对预览再确认创建。启用到期自动清理后，需保持监控及任务进程运行。
+3. 依次完成创建、重启、停机、启动。任务详情应看到三个不同的 Boot ID、同一脚本版本和退出码。机内 `/var/lib/awscc/first-exercise` 应有一行，`/var/lib/awscc/boot-exercise` 应有三行。结束时预览清理、确认终止，再点击「清理专用安全组并复查」或「复查磁盘」。专用组通过归属核对且没有关联后才删除，共享组会列入保留清单。实例创建失败后留下的专用组可在同一页清理。网卡依赖、残留卷和 AWS 错误会保留在运行记录中，便于复查。
 
 ### 账户、启动和账单
 
-- **账户体检**会分别展示本地绑定时间和 AWS 账户创建时间。在“AWS 账户”激活目标账户后查看区域扫描进度。后台按账户分页读取 EC2、VPC 配额，默认每六小时刷新。可以在某一区域加载其他服务并单独刷新。缺失使用量显示“未知”；同一成员账户的费用以其 Linked Account ID 筛选。
-- **EC2 创建**的每次开机脚本用于 cloud-init + systemd Linux 镜像。首次脚本成功后启动 `awscc-boot.service`，后续开机由 systemd 执行。任务通过 SSM 或已绑定 SSH 读取退出码。运行中的 EC2 可在实例列表查看开机记录、预览改组、绑定公钥；用另一把私钥验证连接后可移除旧公钥。选择全协议预设会给指定网卡使用双向公网放通安全组，预览显示涉及的地址族。也可使用自定义入站或既有组。
+侧栏按工作区组织。顶部可直接切换已启用的账户。进入「实例」可查看实例和网络，点击「新建实例」后提交会进入「运维 → 任务中心」。实例列表勾选目标后使用「批量操作」，远程命令在列表下方的「SSH 与脚本」。流量监控、规则和通知位于「监控与自动化」，初始化模板、脚本库、SSH 连接和审计位于「运维」。
+
+- **账户体检**会分别展示本地绑定时间和 AWS 账户创建时间。在“AWS 账户”激活目标账户后查看区域扫描进度。后台按账户分页读取 EC2、VPC 配额，默认每六小时刷新。可以在某一区域加载其他服务并单独刷新。刷新失败时保留上次成功值，账户体检和创建预览都会标注过期缓存。缺失使用量显示“未知”。同一成员账户的费用按 Linked Account ID 筛选。
+- **EC2 创建**的每次开机脚本用于 cloud-init + systemd Linux 镜像。首次脚本成功后启动 `awscc-boot.service`，后续开机由 systemd 执行。任务通过 SSM 或已绑定 SSH 读取退出码。运行中的 EC2 可在实例列表查看开机记录、预览改组、绑定公钥。用另一把私钥验证连接后可移除旧公钥。选择全协议预设时，预览会列出双向放通的地址族。选择已有组时，预览会列出各组的入站和出站规则，规则变化后须重新预览。可单独查看网卡所在子网的路由表和网络 ACL，实例系统防火墙通过 SSH 或 SSM 核验。
 - **成本分析**支持按月同步每日流量明细，查询已填写规则的账户会在后台持续刷新。可按 AWS 账单费用设阈值，或按指定单位填写额度、单价、币种生成报价。Lightsail 套餐超额可按 AWS 的 `DataXfer-Out-Overage-Bytes` 用量类型复核。AWS 账单有延迟；更早的指标预警可在流量监控规则中设置。需要资源、单价、传输两端时可导入同账期标准 CUR CSV。[AWS Lightsail 账单用量类型](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-your-amazon-lightsail-bill.html)
 - **Telegram**在成本页设置频道和有发帖权限的 Bot，点“发送测试消息”验证投递。频道供本环境的监控与费用规则共同使用。发往真实频道前可先在开发部署配置单独频道。测试环境的环境变量为 `AWSCC_TEST_TELEGRAM_BOT_TOKEN`、`AWSCC_TEST_TELEGRAM_CHAT_ID`。
 
@@ -79,7 +81,7 @@ sudo awscc upgrade /path/to/aws-control-center
 | --- | --- |
 | 绑定与读取 | STS GetCallerIdentity；账户日期需要 `account:GetAccountInformation`；区域发现需要 `ec2:DescribeRegions`；配额需要 `servicequotas:ListServices`、`ListServiceQuotas`、`ListAWSDefaultServiceQuotas`。CloudWatch 用量和 EIP 计数分别使用 `cloudwatch:GetMetricStatistics`、`ec2:DescribeAddresses` |
 | 单台 EC2 演练 | EC2 目录与状态 Describe 权限，包括镜像、规格、子网、安全组、卷、实例属性。写操作使用 `RunInstances`、`CreateTags`、`RebootInstances`、`StopInstances`、`StartInstances`、`TerminateInstances`；`iam:PassRole` 限定到测试角色。按 AWS 支持的资源类型、区域与标签条件收窄 |
-| 可选网络、密钥和 SSM | `ec2:CreateSecurityGroup`、`AuthorizeSecurityGroupIngress`、`AuthorizeSecurityGroupEgress`、`ModifyNetworkInterfaceAttribute`、`ImportKeyPair`；SSM 需要 `ssm:DescribeInstanceInformation`、`SendCommand`、`GetCommandInvocation`。SendCommand 限定到测试实例及所需文档 |
+| 可选网络、密钥和 SSM | `ec2:CreateSecurityGroup`、`AuthorizeSecurityGroupIngress`、`AuthorizeSecurityGroupEgress`、`ModifyNetworkInterfaceAttribute`、`ImportKeyPair`。清理演练专用组需要 `ec2:DescribeNetworkInterfaces` 和 `ec2:DeleteSecurityGroup`，写权限可用 `awscc-live-run` 资源标签收窄。网络检查使用 `ec2:DescribeRouteTables` 和 `ec2:DescribeNetworkAcls`。公开镜像目录使用 `ssm:GetParameters`。SSM 核验使用 `ssm:DescribeInstanceInformation`、`SendCommand`、`GetCommandInvocation`。SendCommand 限定到测试实例及所需文档 |
 | 成本 | AWS Billing 中启用 Cost Explorer 并提供 `ce:GetCostAndUsage`、`ce:GetDimensionValues`。页面显示查询错误和上次同步时间。上传 CUR 时只导入账期和账户匹配的传输行 |
 
 升级时停止领取新任务，用 SQLite 在线备份或在三个进程停止后一起备份控制库、指标库和凭据密钥。先在副本启动新版本，验证旧模板与未完成任务，再重启实际部署。需要回退时，先用 ClientToken、实例 ID 与任务标签核对升级后产生的资源，再恢复对应数据库和密钥。Linux 执行器的离线回归可用 `bash tests/boot-cycle-smoke.sh` 验证。
@@ -101,7 +103,7 @@ sudo awscc upgrade /path/to/aws-control-center
 
 初始化模板的 AWS 入站规则支持 TCP/UDP、端口范围和 IPv4/IPv6 来源。规则为空时沿用服务原有设置。配置规则时，EC2 在启动前为该 VPC 创建或复用专用安全组，既有安全组的规则不受影响。Lightsail 先创建实例，再用模板替换默认公网入站规则并核对结果。需要登录 SSH 时，请在模板中包含 TCP 22 和允许连接的来源。
 
-在「实例管理」勾选正在运行、使用动态公网 IPv4 的实例，点击「批量更换公网 IP」。EC2 通过主网卡重新分配动态地址，需要只有一块网卡。Lightsail 按账户和区域逐台绑定、解绑并释放任务专用的临时静态 IP，需要空闲的静态 IP 配额。更换期间公网连接会中断。任务中心显示原地址和核验后的新地址。
+在「实例 → 实例列表」勾选正在运行、使用动态公网 IPv4 的实例，选择「批量操作 → 更换公网 IP」。EC2 通过主网卡重新分配动态地址，需要只有一块网卡。Lightsail 按账户和区域逐台绑定、解绑并释放任务专用的临时静态 IP，需要空闲的静态 IP 配额。更换期间公网连接会中断。任务中心显示原地址和核验后的新地址。
 
 ## 监控与可靠性
 

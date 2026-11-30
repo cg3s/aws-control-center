@@ -71,7 +71,8 @@ class CreateOptions(Strict):
 
 
 class JobItem(Strict):
-    kind: Literal['create', 'delete', 'start', 'stop', 'reboot', 'rotate_ip', 'script', 'bootstrap_verify', 'firewall', 'bind_key','boot_retry']
+    kind: Literal['create', 'delete', 'start', 'stop', 'reboot', 'rotate_ip', 'script', 'bootstrap_verify',
+                  'firewall', 'bind_key', 'boot_retry', 'guest_firewall']
     public_key: str = Field(default='',max_length=15000)
     remove_key: bool = False
     interface_id: str = Field(default='',max_length=64)

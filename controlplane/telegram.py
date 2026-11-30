@@ -48,15 +48,11 @@ def deliver(web, message):
     except HTTPError as exc:
         try:
             retry = int(json.load(exc).get('parameters',{}).get('retry_after',0))
-        except (ValueError,TypeError,OSError):
+        except (AttributeError,ValueError,TypeError,OSError):
             retry = 0
         return Delivery(False,f'Telegram HTTP {exc.code}',retry)
-    except (ValueError, OSError):
+    except (AttributeError, ValueError, OSError):
         return Delivery(False,'网络异常或回执丢失，重试可能重复投递')
-
-
-def send(web,message):
-    return bool(deliver(web,message))
 
 
 def register(router, web):
@@ -77,6 +73,8 @@ def register(router, web):
 
     @router.post('/telegram/channel/test')
     def test_message():
-        if not send(web, 'AWS Control Center · 频道投递测试'):
-            raise HTTPException(502,'Telegram 投递失败，请检查网络、频道 ID、Token 和发帖权限')
+        result = deliver(web, 'AWS Control Center · 频道投递测试')
+        if not result:
+            retry = f'，请等待 {result.retry_after} 秒后重试' if result.retry_after else ''
+            raise HTTPException(502,f'Telegram 投递失败（{result.error}）{retry}')
         return {'delivered':True}

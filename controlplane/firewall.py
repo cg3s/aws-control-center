@@ -3,7 +3,7 @@ import hashlib
 import json
 from threading import Lock
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 
 _group_lock = Lock()
@@ -145,7 +145,8 @@ def lightsail_state(read_api, write_api, name, rules, result):
 
 def interfaces(api, instance):
     data = api.describe_network_interfaces(Filters=[{'Name':'attachment.instance-id','Values':[instance]}])
-    return [{'id':n['NetworkInterfaceId'], 'vpc':n['VpcId'], 'groups':sorted(g['GroupId'] for g in n['Groups']),
+    return [{'id':n['NetworkInterfaceId'], 'vpc':n['VpcId'], 'subnet':n.get('SubnetId',''),
+             'groups':sorted(g['GroupId'] for g in n['Groups']),
              'cidrs':['0.0.0.0/0'] + (['::/0'] if n.get('Ipv6Addresses') else [])}
             for n in data['NetworkInterfaces'] if n.get('Attachment',{}).get('InstanceId')==instance]
 
@@ -161,3 +162,44 @@ def validate_groups(api, groups, vpc):
     found = api.describe_security_groups(GroupIds=groups)['SecurityGroups']
     if {g['GroupId'] for g in found if g['VpcId']==vpc} != set(groups):
         raise HTTPException(409,'目标安全组与网卡 VPC 不一致')
+    return found
+
+
+def group_rules(groups):
+    def normalize(rules):
+        return sorted([
+            {key: sorted(value,key=lambda entry:json.dumps(entry,sort_keys=True)) if isinstance(value,list) else value
+             for key,value in rule.items()}
+            for rule in rules
+        ],key=lambda rule:json.dumps(rule,sort_keys=True))
+    return [{'group':g['GroupId'],'ingress':normalize(g.get('IpPermissions',[])),
+             'egress':normalize(g.get('IpPermissionsEgress',[]))} for g in sorted(groups,key=lambda g:g['GroupId'])]
+
+
+def network_context(web, api, net):
+    if not net['subnet']:
+        raise HTTPException(409,'网卡未返回子网信息')
+    vpc = {'Name':'vpc-id','Values':[net['vpc']]}
+    subnet = {'Name':'association.subnet-id','Values':[net['subnet']]}
+    result = {'route_table':None,'network_acl':None,'errors':{}}
+    try:
+        tables = api.describe_route_tables(Filters=[vpc,subnet])['RouteTables']
+        association = 'subnet'
+        if not tables:
+            association = 'main'
+            tables = api.describe_route_tables(Filters=[vpc,{'Name':'association.main','Values':['true']}])['RouteTables']
+        if len(tables)==1:
+            result['route_table'] = {'id':tables[0]['RouteTableId'],'association':association,'routes':tables[0]['Routes']}
+        else:
+            result['errors']['route_table'] = '无法唯一确认子网路由表'
+    except (BotoCoreError,ClientError) as exc:
+        result['errors']['route_table'] = 'ec2:DescribeRouteTables · '+web.aws_error(exc)
+    try:
+        acls = api.describe_network_acls(Filters=[vpc,subnet])['NetworkAcls']
+        if len(acls)==1:
+            result['network_acl'] = {'id':acls[0]['NetworkAclId'],'entries':acls[0]['Entries']}
+        else:
+            result['errors']['network_acl'] = '无法唯一确认子网网络 ACL'
+    except (BotoCoreError,ClientError) as exc:
+        result['errors']['network_acl'] = 'ec2:DescribeNetworkAcls · '+web.aws_error(exc)
+    return result

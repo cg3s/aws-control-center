@@ -1,6 +1,6 @@
-import {InstanceAccess} from './InstanceAccess';
+import {GuestFirewall, InstanceKey, InstanceNetwork} from './InstanceAccess';
 import {useEffect, useState} from 'react';
-import {Alert, Button, Card, Descriptions, Drawer, Form, Input, Select, Space, Spin, Table, Tag, message} from 'antd';
+import {Alert, Button, Card, Descriptions, Drawer, Dropdown, Form, Input, Select, Space, Spin, Table, Tabs, Tag, message} from 'antd';
 import {post, qs, Filters, Resource, Target, gib} from './api';
 import {ErrorBox, attempt, useRemote, useTaskSubmission} from './shared';
 type Traffic = {inbound: number; outbound: number; rate_mbps: number; complete: boolean; covered_buckets: number; expected_buckets: number; points: Array<{at: number; inbound: number; outbound: number}>};
@@ -24,13 +24,13 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
   const [search, setSearch] = useState(''), [selected, setSelected] = useState<React.Key[]>([]);
   const [trafficResource, setTrafficResource] = useState<Resource>();
   const [bootTarget,setBootTarget] = useState<Resource>();
-  const history = useRemote<{items:{boot_id:string;version:string;attempt:string;started_at:string;ended_at:string;status:string;exit_code:number}[]}>(bootTarget ? '/boot-records?'+qs({profile:bootTarget.profile,region:bootTarget.region,instance:bootTarget.id}) : null,epoch);
   const [trafficOpen, setTrafficOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [scriptId, setScriptId] = useState(''), [connectionId, setConnectionId] = useState(''), [parameters,setParameters] = useState('');
   const {data, error, loading} = useRemote<{items: Resource[]; errors: unknown[]; updated_at: object}>('/resources?' + qs({profiles: filters.profile, region: filters.region, service: filters.service, search, limit: '500'}), epoch);
   const scripts = useRemote<{items: {id: string; name: string; version: number}[]}>('/configurations?kind=script', epoch);
   const connections = useRemote<{items: {id: string; name: string; version: number}[]}>('/configurations?'+qs({kind: 'connection', profile: filters.profile}), epoch);
+  const detailResource = data?.items.find(x=>x.resource_key===bootTarget?.resource_key) ?? bootTarget;
   const jobs = useTaskSubmission(() => {setSelected([]); refresh();});
   useEffect(() => {setSelected([]); setTrafficOpen(false);}, [filters.profile, filters.region, filters.service, search]);
   const openTraffic = (resource: Resource) => {
@@ -42,6 +42,13 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
   const allowed = (kind:string, x:Resource) => kind==='start' ? x.state==='stopped' :
     kind==='stop'||kind==='reboot' ? x.state==='running' : !['terminated','shutting-down','deleted'].includes(x.state);
   const run = (kind: string, rows = chosen()) => void attempt(async()=>{await jobs.submit(rows.map(x => ({kind, target: target(x), script_id: scriptId, connection_id: connectionId,parameters:kind==='script'&&parameters?JSON.parse(parameters):{}})));});
+  const batch = chosen();
+  const batchActions = [
+    ...['start','stop','reboot','delete'].map((kind,i)=>({key:kind,label:['启动','停止','重启','删除'][i],
+      danger:kind==='delete',disabled:batch.some(instance=>!allowed(kind,instance))})),
+    {key:'rotate_ip',label:'更换公网 IP'},
+    {key:'bootstrap_verify',label:'核验初始化'},
+  ];
   const refreshInventory = () => void attempt(async () => {
     setRefreshing(true);
     try {
@@ -52,17 +59,21 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
     }
   });
   return <><Card title="实例管理" extra={<Button loading={refreshing} onClick={refreshInventory}>刷新 AWS 清单</Button>}>
-    <Space wrap className="filters"><Input.Search placeholder="搜索名称、IP 或标签" onSearch={setSearch} allowClear/>{['start', 'stop', 'reboot', 'delete'].map((kind, i) => <Button key={kind} danger={kind === 'delete'} disabled={!chosen().length || chosen().some(x=>!allowed(kind,x))} loading={jobs.busy} onClick={() => run(kind)}>{['批量启动', '批量停止', '批量重启', '批量删除'][i]}</Button>)}
-      <Button disabled={!selected.length} loading={jobs.busy} onClick={() => run('rotate_ip')}>批量更换公网 IP</Button>
+    <Space wrap className="filters"><Input.Search placeholder="搜索名称、IP 或标签" onSearch={setSearch} allowClear/>
+      <Dropdown trigger={['click']} disabled={!batch.length||jobs.busy} menu={{items:batchActions,onClick:({key})=>run(key)}}>
+        <Button disabled={!batch.length} loading={jobs.busy}>批量操作{batch.length ? `（${batch.length}）` : ''}</Button>
+      </Dropdown>
     </Space>
     <ErrorBox error={error}/>{!!data?.errors.length && <Alert type="warning" message="部分账户或区域查询失败" description={JSON.stringify(data.errors)}/>}
     <Table loading={loading} rowKey="resource_key" dataSource={data?.items} pagination={{pageSize: 20}} scroll={{x: 1300}}
       rowSelection={{selectedRowKeys: selected, onChange: keys => {if (keys.length <= 100) setSelected(keys); else message.warning('每批最多 100 台');}}} columns={[
         {title: '账户', dataIndex: 'profile'}, {title: '区域', dataIndex: 'region'}, {title: '服务', dataIndex: 'service'}, {title: '实例', dataIndex: 'name'},
         {title: '状态', dataIndex: 'state', render: v => <Tag>{v}</Tag>}, {title: 'IP', dataIndex: 'ip'}, {title: '规格', dataIndex: 'type'},
-        {title: '操作', render: (_, x) => <Space wrap><Button size="small" onClick={() => openTraffic(x)}>流量</Button>{x.service==='ec2' && <Button size="small" onClick={()=>setBootTarget(x)}>网络、密钥与开机记录</Button>}{['start','stop','reboot','delete'].map((k,i)=><Button key={k} size="small" danger={k==='delete'} disabled={!allowed(k,x)} onClick={()=>run(k,[x])}>{['启动','停止','重启','删除'][i]}</Button>)}</Space>},
+        {title: '操作', render: (_, x) => <Space wrap><Button size="small" onClick={() => openTraffic(x)}>流量</Button>{x.service==='ec2' && <Button size="small" onClick={()=>setBootTarget(x)}>详情</Button>}{['start','stop','reboot','delete'].map((k,i)=><Button key={k} size="small" danger={k==='delete'} disabled={!allowed(k,x)} onClick={()=>run(k,[x])}>{['启动','停止','重启','删除'][i]}</Button>)}</Space>},
       ]}/><div className="muted">清单更新时间：{JSON.stringify(data?.updated_at ?? {})}</div>
-    <Form layout="inline" className="section"><Form.Item label="SSH 连接"><Select style={{width: 220}} value={connectionId} onChange={setConnectionId} options={[{value:'',label:'按实例绑定自动选择'},...(connections.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))??[])]}/></Form.Item><Form.Item label="脚本"><Select style={{width: 200}} value={scriptId || undefined} onChange={setScriptId} options={scripts.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))}/></Form.Item><Form.Item label="参数 JSON"><Input value={parameters} onChange={e=>setParameters(e.target.value)} placeholder={'{"APP_PORT":"8080"}'}/></Form.Item><Button disabled={!selected.length || !scriptId} onClick={() => run('script')}>对选中实例执行脚本</Button><Button disabled={!selected.length} onClick={() => run('bootstrap_verify')}>核验初始化</Button></Form>
+    <details className="instance-script-tools"><summary>SSH 与脚本</summary>
+      <Form layout="inline" className="section"><Form.Item label="SSH 连接"><Select style={{width: 220}} value={connectionId} onChange={setConnectionId} options={[{value:'',label:'按实例绑定自动选择'},...(connections.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))??[])]}/></Form.Item><Form.Item label="脚本"><Select style={{width: 200}} value={scriptId || undefined} onChange={setScriptId} options={scripts.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))}/></Form.Item><Form.Item label="参数 JSON"><Input value={parameters} onChange={e=>setParameters(e.target.value)} placeholder={'{"APP_PORT":"8080"}'}/></Form.Item><Button disabled={!batch.length || !scriptId} onClick={() => run('script')}>对选中实例执行脚本</Button></Form>
+    </details>
   </Card>
     <Drawer
       title={trafficResource ? `${trafficResource.name || trafficResource.id} · 流量详情` : '流量详情'}
@@ -74,16 +85,32 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
     >
       {trafficResource && <TrafficView key={trafficResource.resource_key} target={target(trafficResource)} epoch={epoch}/>}
     </Drawer>
-    <Drawer title={bootTarget?.id+' · 开机记录'} open={!!bootTarget} onClose={()=>setBootTarget(undefined)} width="min(760px, 100vw)">
-      {bootTarget && <InstanceAccess key={bootTarget.resource_key} target={target(bootTarget)} submit={jobs.submit} connection={connectionId}/>}
-      {bootTarget && history.data?.items[0] && ['failed','timeout'].includes(history.data.items[0].status) &&
-        <Button onClick={()=>run('boot_retry',[bootTarget])}>预览重试本次启动脚本</Button>}
-      <ErrorBox error={history.error}/><Table rowKey={x=>x.boot_id+'/'+x.version+'/'+x.attempt} dataSource={history.data?.items} columns={[
-        {title:'Boot ID',dataIndex:'boot_id'},{title:'尝试编号',dataIndex:'attempt'},{title:'开始时间',dataIndex:'started_at'}, {title:'结束时间',dataIndex:'ended_at'},
-        {title:'状态',dataIndex:'status'},{title:'退出码',dataIndex:'exit_code'},
-      ]}/></Drawer>
+    <Drawer title={bootTarget?.id + ' · 实例详情'} open={!!bootTarget} onClose={()=>setBootTarget(undefined)} width="min(760px, 100vw)">
+      {detailResource && <InstanceDetails key={detailResource.resource_key} target={target(detailResource)}
+        running={detailResource.state==='running'} epoch={epoch} submit={jobs.submit} connection={connectionId}/>}
+    </Drawer>
     {jobs.modal}
   </>;
+}
+
+function InstanceDetails({target,running,epoch,submit,connection}: {
+  target:Target; running:boolean; epoch:number; submit:ReturnType<typeof useTaskSubmission>['submit']; connection:string;
+}) {
+  const history = useRemote<{guest_firewall?:GuestFirewall|null; items:{boot_id:string;version:string;attempt:string;started_at:string;ended_at:string;status:string;exit_code:number}[]}>(
+    '/boot-records?'+qs({profile:target.profile,region:target.region,instance:target.instance}),epoch);
+  return <Tabs items={[
+        {key:'network',label:'网络',children:<><ErrorBox error={history.error}/><InstanceNetwork
+          target={target} submit={submit} running={running} probe={history.data?.guest_firewall}/></>},
+        {key:'access',label:'SSH 密钥',children:<InstanceKey target={target} submit={submit} connection={connection}/>},
+        {key:'boot',label:'开机记录',children:<>
+          {history.data?.items[0] && ['failed','timeout'].includes(history.data.items[0].status) &&
+            <Button onClick={()=>void attempt(()=>submit([{kind:'boot_retry',target}]))}>预览重试本次启动脚本</Button>}
+          <ErrorBox error={history.error}/><Table rowKey={x=>x.boot_id+'/'+x.version+'/'+x.attempt} dataSource={history.data?.items} columns={[
+            {title:'Boot ID',dataIndex:'boot_id'},{title:'尝试编号',dataIndex:'attempt'},{title:'开始时间',dataIndex:'started_at'}, {title:'结束时间',dataIndex:'ended_at'},
+            {title:'状态',dataIndex:'status'},{title:'退出码',dataIndex:'exit_code'},
+          ]}/>
+        </>},
+  ]}/>;
 }
 
 export function TrafficCenter({filters,epoch}:{filters:Filters;epoch:number}) {

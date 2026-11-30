@@ -6,7 +6,7 @@ import {attempt, ErrorBox, useRemote} from './shared';
 type Region = {RegionName:string; OptInStatus:string};
 type Quota = {code:string; name:string; unit:string; applied:number|null; default:number|null;
   usage:number|null; remaining:number|null; source:string|null; sampled_at:string|null; usage_error:string|null; global:boolean};
-type Scan = {region:string; service:string; pending:boolean; updated_at?:string; error:string; data:{
+type Scan = {region:string; service:string; pending:boolean; stale:boolean; updated_at?:string; checked_at?:string; error:string; data:{
   account_id?:string; created_at?:string; created_checked_at?:string; account_error?:string; regions_error?:string; regions?:Region[];
   services?:{ServiceCode:string;ServiceName:string}[]; quotas?:Quota[]}};
 
@@ -41,7 +41,7 @@ export function AccountHealth({profile, regions, epoch, refresh}: {
         .map(([code,title])=>({title,render:(_:unknown,r:Region)=>common(r.RegionName,code)})),
       {title:'面板允许创建',render:(_,r) => regions.includes(r.RegionName) && r.OptInStatus !== 'not-opted-in' ? '是' : '否'},
       {title:'扫描状态',render:(_,r) => scans.filter(s => s.region===r.RegionName && s.service)
-        .map(s => s.service+' · '+(s.error || (s.pending ? '等待刷新' : s.updated_at))).join(' / ') || '—'},
+        .map(s => s.service+' · '+(s.pending ? '等待刷新' : s.error ? '读取失败' : '已采集')+(s.stale?'（缓存已过期）':'')).join(' / ') || '—'},
       {title:'操作',render:(_,r) => <Button disabled={r.OptInStatus==='not-opted-in'} onClick={() => setSelected(r.RegionName)}>查看配额</Button>},
     ]}/>
     {region && enabled && <><Space wrap><strong>{region}</strong>
@@ -49,7 +49,8 @@ export function AccountHealth({profile, regions, epoch, refresh}: {
         options={catalog?.data.services?.map(s => ({value:s.ServiceCode,label:s.ServiceName})) ??
           ['ec2','vpc'].map(value => ({value,label:value}))}/>
       <Button onClick={() => void request(region,'')}>获取服务列表</Button><Button onClick={() => void request(region,service)}>刷新此项</Button>
-      {record?.updated_at && <span>采集于 {record.updated_at}</span>}</Space>
+      {record?.updated_at && <span>最近成功 {record.updated_at}{record.stale?' · 缓存已过期':''}</span>}
+      {record?.error && record.checked_at && <span>最近失败 {record.checked_at}</span>}</Space>
       <ErrorBox error={record?.error || catalog?.error}/>
       <Table size="small" rowKey="code" dataSource={[...(record?.data.quotas ?? []),...(query.data?.global_quotas ?? []).filter(q=>q.service===service)]} columns={[
         {title:'配额',render:(_,q) => q.name+' · '+q.code+(q.global?'（全局）':'')},

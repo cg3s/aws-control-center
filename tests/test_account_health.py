@@ -1,4 +1,6 @@
-from datetime import datetime, timezone
+import json
+import time
+from datetime import datetime, timedelta, timezone
 
 from botocore.exceptions import ClientError
 
@@ -44,3 +46,48 @@ def test_live_diagnostic_requires_development_mode(control, monkeypatch):
     data = client.post(path, headers=headers).json()
     assert data['ok'] and data['request_id'] == 'req'
     aws.describe_subnets.assert_called_once_with(MaxResults=5)
+
+
+def test_expired_quota_is_retained_on_denial_and_other_aliases_keep_their_results(control, monkeypatch):
+    web,client,_,_ = control
+    monkeypatch.setattr(web,'base_profiles',lambda:['default','same-account'])
+    now = datetime.now(timezone.utc)
+    expired = (now-timedelta(hours=7)).isoformat()
+    quota = {'code':'L-1216C47A','name':'Standard on-demand vCPU','unit':'vCPU'}
+    with web.db() as db:
+        db.executemany('''INSERT INTO quota_scans(profile,region,service,next_at,payload,updated_at)
+                          VALUES(?,?,'ec2',?,?,?)''',[
+            ('default','us-east-1',0,json.dumps({'quotas':[quota|{'remaining':2}]}),expired),
+            ('default','us-west-2',time.time()+300,json.dumps({'quotas':[quota|{'remaining':6}]}),now.isoformat()),
+            ('same-account','us-east-1',time.time()+300,json.dumps({'quotas':[quota|{'remaining':8}]}),now.isoformat()),
+        ])
+
+    def denied(*args):
+        assert args[1:]==('default','us-east-1','ec2')
+        raise ClientError({'Error':{'Code':'AccessDenied'}},'ListServiceQuotas')
+
+    monkeypatch.setattr(quotas,'quota_rows',denied)
+    assert quotas.scan_one(web)
+    state = client.get('/api/account-health?profile=default').json()
+    east,west = state['items']
+    assert east['stale'] and east['updated_at']==expired and 'AccessDenied' in east['error']
+    assert not west['stale'] and not west['error']
+    assert quotas.preflight(web,'default','us-east-1')['remaining']==2
+    assert quotas.preflight(web,'default','us-east-1')['stale']
+    assert quotas.preflight(web,'same-account','us-east-1')['remaining']==8
+
+
+def test_account_discovery_uses_endpoint_in_credential_partition(control, monkeypatch):
+    web,_,_,aws = control
+    monkeypatch.setattr(quotas,'identity',lambda *_:('123456789012','aws-cn'))
+    aws.get_account_information.return_value = {'AccountCreatedDate':datetime(2020,1,1,tzinfo=timezone.utc)}
+    aws.describe_regions.return_value = {'Regions':[]}
+    endpoints = []
+
+    def client(profile, service, region):
+        endpoints.append((service,region))
+        return aws
+
+    monkeypatch.setattr(web,'client',client)
+    assert quotas.discover(web,'default',{})['partition']=='aws-cn'
+    assert endpoints==[('account','cn-northwest-1'),('ec2','cn-northwest-1')]

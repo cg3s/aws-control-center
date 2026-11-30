@@ -1,6 +1,11 @@
 from datetime import datetime, timezone
+from io import BytesIO
+from urllib.error import HTTPError
+from urllib.parse import parse_qs
+
+import pytest
 from botocore.exceptions import ClientError
-from controlplane import billing
+from controlplane import billing, metrics, telegram
 
 
 def group(usage, quantity, amount, unit='GB'):
@@ -34,15 +39,49 @@ def test_paginated_bill_quote_and_deduplicated_notifications(control):
 
 def test_channel_write_only_and_test_requires_explicit_post(control,monkeypatch):
     web,client,headers,_ = control
-    from controlplane import telegram
     token = '123456:'+'X'*28
     assert client.post('/api/telegram/channel',headers=headers,json={'token':token,'chat_id':'@testing'}).is_success
     response = client.get('/api/telegram/channel')
     assert response.json()=={'configured':True,'chat_id':'@testing'} and token not in response.text
     with web.db() as c:
         assert token.encode() not in c.execute("SELECT value FROM app_settings WHERE name='telegram_channel'").fetchone()[0]
-    monkeypatch.setattr(telegram,'send',lambda *args: False)
-    assert client.post('/api/telegram/channel/test',headers=headers).status_code == 502
+    def send(request, timeout):
+        assert request.get_method()=='POST' and request.full_url.endswith('/sendMessage')
+        assert parse_qs(request.data.decode())['chat_id']==['@testing']
+        raise HTTPError(request.full_url,429,'Too Many Requests',{},BytesIO(b'{"parameters":{"retry_after":75}}'))
+    monkeypatch.setattr(telegram,'urlopen',send)
+    limited = client.post('/api/telegram/channel/test',headers=headers)
+    assert limited.status_code==502
+    assert 'HTTP 429' in limited.json()['detail'] and '75 秒' in limited.json()['detail'] and token not in limited.text
+
+
+def test_delivery_is_claimed_once_and_retried_after_telegram_delay(control):
+    web,_,_,_ = control
+    event_id = 'billing/test/2026-11'
+    with web.db() as c:
+        c.execute('INSERT INTO v2_deliveries(id,message) VALUES(?,?)',(event_id,'超额报价 USD 0.50'))
+    attempts = []
+    def sender(message):
+        attempts.append(message)
+        if len(attempts)==1:
+            metrics.deliver_pending(web,lambda _: pytest.fail('An in-flight notification was sent again'))
+            return telegram.Delivery(False,'Telegram HTTP 429',75)
+        return telegram.Delivery(True)
+
+    started = datetime.now(timezone.utc).timestamp()
+    metrics.deliver_pending(web,sender)
+    metrics.deliver_pending(web,sender)
+    assert len(attempts)==1
+    with web.db() as c:
+        state = c.execute('SELECT attempts,next_at,delivered FROM v2_deliveries WHERE id=?',(event_id,)).fetchone()
+        assert state['attempts']==1 and not state['delivered'] and state['next_at']>=started+75
+        assert c.execute('SELECT error FROM delivery_feedback WHERE id=?',(event_id,)).fetchone()[0]=='Telegram HTTP 429'
+        c.execute('UPDATE v2_deliveries SET next_at=0 WHERE id=?',(event_id,))
+    metrics.deliver_pending(web,sender)
+    metrics.deliver_pending(web,sender)
+    assert len(attempts)==2
+    with web.db() as c:
+        assert c.execute('SELECT delivered FROM v2_deliveries WHERE id=?',(event_id,)).fetchone()[0]==1
 
 
 def test_transfer_revisions_keep_last_complete_month_and_do_not_mix_units(control,monkeypatch):

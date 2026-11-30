@@ -10,6 +10,11 @@ from .resources import enabled_profiles, identity
 from .store import stamp
 
 COMMON = {'L-1216C47A':'vCPU','L-34B43A08':'vCPU','L-0263D0A3':'个','L-F678F1CE':'个'}
+REFRESH_SECONDS = 6*60*60
+
+
+def stale(checked_at):
+    return bool(checked_at and time.time()-datetime.fromisoformat(checked_at).timestamp()>=REFRESH_SECONDS)
 
 
 def enqueue(c, profile, region='', service=''):
@@ -26,7 +31,7 @@ def snapshot(web, profile):
     return {'global_quotas':[json.loads(r[0]) for r in global_rows],
             'items': [{'region': r['region'], 'service': r['service'], 'data': json.loads(r['payload']),
                        'updated_at': r['updated_at'], 'error': r['error'], 'checked_at': r['checked_at'],
-                       'pending': r['next_at'] <= time.time()} for r in rows]}
+                       'pending': r['next_at'] <= time.time(), 'stale': stale(r['updated_at'])} for r in rows]}
 
 
 def refresh(web, profile, region='', service=''):
@@ -106,7 +111,7 @@ def discover(web, profile, previous):
     except (ClientError, BotoCoreError) as exc:
         data['account_error'] = 'account:GetAccountInformation · ' + web.aws_error(exc)
     try:
-        data['regions'] = web.client(profile, 'ec2', web.REGIONS[0]).describe_regions(AllRegions=True)['Regions']
+        data['regions'] = web.client(profile, 'ec2', endpoint).describe_regions(AllRegions=True)['Regions']
     except (ClientError, BotoCoreError) as exc:
         data['regions_error'] = 'ec2:DescribeRegions · ' + web.aws_error(exc)
         data.setdefault('regions', [{'RegionName': r, 'OptInStatus': 'unknown'} for r in web.REGIONS])
@@ -142,7 +147,7 @@ def scan_one(web):
         saved = c.execute('''UPDATE quota_scans SET payload=?,updated_at=?,checked_at=?,error=?,lease=0,next_at=?
                           WHERE profile=? AND region=? AND service=? AND lease=?''',
                           (json.dumps(data) if data is not None else row['payload'], stamp() if data is not None else row['updated_at'],
-                           stamp(), error, time.time() + (900 if error else 21600), *key, lease))
+                           stamp(), error, time.time() + (900 if error else REFRESH_SECONDS), *key, lease))
         if saved.rowcount:
             for quota in global_rows:
                 c.execute('INSERT OR REPLACE INTO quota_global VALUES(?,?,?,?)',
@@ -168,4 +173,5 @@ def preflight(web,profile,region):
         return None
     standard = next((q for q in json.loads(row['payload']).get('quotas',[]) if q['code']=='L-1216C47A'),None)
     if standard:
-        return {'name':standard['name'],'remaining':standard['remaining'],'unit':standard['unit'],'checked_at':row['updated_at']}
+        return {'name':standard['name'],'remaining':standard['remaining'],'unit':standard['unit'],
+                'checked_at':row['updated_at'],'stale':stale(row['updated_at'])}

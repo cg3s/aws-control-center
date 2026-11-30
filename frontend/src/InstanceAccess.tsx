@@ -3,6 +3,16 @@ import {Button, Form, Input, Select, Space, message} from 'antd';
 import {JobItem, Target, post, qs} from './api';
 import {attempt, ErrorBox, useRemote} from './shared';
 
+export type GuestFirewall = {
+  status:string; error:string;
+  result:{guest_firewall?:Record<string,string>;channel?:string;verified_at?:string;bootstrap_status?:string};
+};
+const firewallState:Record<string,string> = {
+  active:'运行中',inactive:'未运行',configured:'检测到规则或规则表',empty:'未检测到规则或规则表',
+  missing:'未安装检查工具',unknown:'状态未知',
+};
+const jobState:Record<string,string> = {queued:'等待核验',running:'核验中',verifying:'核验中',unknown:'核验结果未知',canceled:'已取消'};
+
 export function ImportKey({profile,region,done}: {profile:string;region:string;done:(name:string)=>void}) {
   const [form] = Form.useForm();
   return <Form form={form} layout="vertical" onFinish={v=>void attempt(async()=>{
@@ -15,11 +25,17 @@ export function ImportKey({profile,region,done}: {profile:string;region:string;d
   </Form>;
 }
 
-export function InstanceAccess({target,submit,connection}: {target:Target;submit:(items:JobItem[])=>Promise<void>;connection:string}) {
-  const [nic,setNic] = useState(''), [groups,setGroups] = useState(''), [key,setKey] = useState('');
+export function InstanceNetwork({target,submit,running,probe}: {
+  target:Target; submit:(items:JobItem[])=>Promise<void>; running:boolean; probe?:GuestFirewall|null;
+}) {
+  const [nic,setNic] = useState(''), [groups,setGroups] = useState('');
+  const [networkOpen,setNetworkOpen] = useState(false);
   const nets = useRemote<{items:{id:string;vpc:string;groups:string[];cidrs:string[]}[]}>('/ec2/interfaces?'+
     qs({profile:target.profile,region:target.region,instance:target.instance}));
   const selected = nets.data?.items.find(n=>n.id===nic) ?? nets.data?.items[0];
+  const network = useRemote<{route_table?:{id:string;association:string;routes:object[]};
+    network_acl?:{id:string;entries:object[]};errors:Record<string,string>}>(networkOpen && selected ?
+    '/ec2/interfaces/network-context?'+qs({profile:target.profile,region:target.region,instance:target.instance,interface:selected.id}) : null);
   const firewall = (open:boolean) => selected && submit([{kind:'firewall',target,interface_id:selected.id,
     options:{open_firewall:open,security_group_ids:open?[]:groups.trim().split(/[\s,，]+/)}}]);
   return <><ErrorBox error={nets.error}/><Space wrap>
@@ -28,7 +44,42 @@ export function InstanceAccess({target,submit,connection}: {target:Target;submit
     <Button disabled={!selected} onClick={()=>void firewall(true)}>预览双向全协议放通</Button>
     <Input placeholder="替换或恢复的安全组 ID" value={groups} onChange={e=>setGroups(e.target.value)}/>
     <Button disabled={!selected||!groups.trim()} onClick={()=>void firewall(false)}>预览改组</Button>
-  </Space><Form.Item label="绑定至 SSH 连接用户的公钥"><Input.TextArea value={key} onChange={e=>setKey(e.target.value)}/></Form.Item>
+  </Space><p><Button disabled={!selected} onClick={()=>setNetworkOpen(open=>!open)}>
+    {networkOpen?'收起网络检查':'查看路由表和网络 ACL'}</Button></p>
+  {networkOpen && <><ErrorBox error={network.error}/>
+    {network.loading && <p>正在读取子网网络配置</p>}
+    {network.data && <>
+      <ErrorBox error={network.data.errors.route_table}/>
+      <ErrorBox error={network.data.errors.network_acl}/>
+      {network.data.route_table && <details>
+        <summary>路由表 {network.data.route_table.id} · {network.data.route_table.association==='main'?'VPC 主路由表':'子网显式关联'}</summary>
+        <pre className="detail">{JSON.stringify(network.data.route_table.routes,null,2)}</pre>
+      </details>}
+      {network.data.network_acl && <details>
+        <summary>网络 ACL {network.data.network_acl.id}</summary>
+        <pre className="detail">{JSON.stringify(network.data.network_acl.entries,null,2)}</pre>
+      </details>}
+    </>}
+  </>}
+  <p><strong>实例系统防火墙</strong>{' '}
+    <Button size="small" disabled={!running || ['queued','running','verifying'].includes(probe?.status??'')}
+      onClick={()=>void attempt(()=>submit([{kind:'guest_firewall',target}]))}>核验系统防火墙</Button>
+  </p>
+  <p>{probe ? jobState[probe.status] ?? probe.result.bootstrap_status ?? '核验失败' : '尚未核验'}</p>
+  {probe?.error && <ErrorBox error={probe.error}/>}
+  {probe?.result.guest_firewall && <>
+    <div className="muted">{probe.result.channel?.toUpperCase()} · {probe.result.verified_at}</div>
+    <ul>{Object.entries(probe.result.guest_firewall).map(([tool,state])=><li key={tool}>{tool} · {firewallState[state]??state}</li>)}</ul>
+  </>}
+  </>;
+}
+
+export function InstanceKey({target,submit,connection}: {
+  target:Target; submit:(items:JobItem[])=>Promise<void>; connection:string;
+}) {
+  const [key,setKey] = useState('');
+  return <>
+  <Form.Item label="绑定至 SSH 连接用户的公钥"><Input.TextArea value={key} onChange={e=>setKey(e.target.value)}/></Form.Item>
   <Button disabled={!key.trim()} onClick={()=>void submit([{kind:'bind_key',target,connection_id:connection,public_key:key}])}>预览公钥绑定</Button>
   <Button danger disabled={!key.trim()} onClick={()=>void submit([{kind:'bind_key',target,connection_id:connection,public_key:key,remove_key:true}])}>验证另一把私钥并移除此公钥</Button></>;
 }

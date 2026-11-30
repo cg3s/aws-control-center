@@ -8,7 +8,7 @@ from uuid import uuid4
 from datetime import datetime, timezone
 from fastapi import HTTPException
 from botocore.exceptions import ClientError
-from . import firewall, ip_rotation, resources, ssh, boot_records, keys
+from . import firewall, ip_rotation, resources, ssh, boot_records, keys, live_runs
 from .bootstrap import render, VERIFY_BOOT
 from .models import Launch
 from .store import stamp, document, documents, heartbeat
@@ -58,7 +58,7 @@ class Jobs:
     def __init__(self, web):
         self.web = web
 
-    def prepare(self, item):
+    def prepare(self, item, *, live_group=None):
         w, target = self.web, item.target.model_dump()
         w.valid_profile(target['profile'])
         if target['profile'] not in resources.enabled_profiles(w):
@@ -77,6 +77,10 @@ class Jobs:
                 raise HTTPException(409, 'Instance was replaced; select the current resource')
             target['generation'] = current['generation']
             payload['before'] = current
+            if item.kind=='bootstrap_verify' and target['service']=='ec2' and current['state']!='running':
+                raise HTTPException(409, '请在 EC2 运行时核验开机记录')
+            if item.kind == 'guest_firewall' and (target['service'] != 'ec2' or current['state'] != 'running'):
+                raise HTTPException(409, '系统防火墙核验需要正在运行的 Linux EC2')
             if item.kind == 'firewall':
                 if target['service'] != 'ec2':
                     raise HTTPException(400,'改组仅适用于 EC2 网卡')
@@ -87,8 +91,9 @@ class Jobs:
                 if options['open_firewall'] and not groups:
                     payload['open_cidrs'] = net['cidrs']
                 elif groups and not options['open_firewall']:
-                    firewall.validate_groups(api,groups,net['vpc'])
+                    found = firewall.validate_groups(api,groups,net['vpc'])
                     payload['before']['requested_groups'] = groups
+                    payload['before']['requested_group_rules'] = firewall.group_rules(found)
                 else:
                     raise HTTPException(400,'请选择一键放通或指定目标组')
             if item.kind == 'boot_retry':
@@ -227,7 +232,11 @@ class Jobs:
             if image[0]['Architecture'] not in types[0]['ProcessorInfo']['SupportedArchitectures']:
                 raise HTTPException(400, 'AMI architecture does not match instance type')
             subnet = api.describe_subnets(SubnetIds=[args.get('SubnetId', '')])['Subnets'][0]
-            if rules or options['open_firewall']:
+            if live_group:
+                if options['launch_template_id'] or options['security_group_ids'] or options['open_firewall'] or rules:
+                    raise HTTPException(409,'演练的专用安全组不能与其他网络策略同时使用')
+                payload['live_group'] = live_group | {'vpc':subnet['VpcId']}
+            elif rules or options['open_firewall']:
                 payload['firewall_vpc_id'] = subnet['VpcId']
                 if options['open_firewall']:
                     cidrs = ['0.0.0.0/0']
@@ -264,6 +273,8 @@ class Jobs:
                 'UserData': '沿用模板' if options['inherit_user_data'] else '面板初始化',
                 '每次开机脚本 SHA256':payload.get('expected_boot_version','未配置'),
             }
+            if live_group:
+                payload['launch_summary']['安全组'] = live_group['name']+' · 仅允许出站'
             tags = inherited_tags | options['tags'] | {'Name': target['instance'], 'awscc-created-at': stamp()}
             if any(k.lower().startswith('aws:') for k in tags):
                 raise HTTPException(400, 'Reserved AWS tag prefix')
@@ -288,11 +299,17 @@ class Jobs:
         payload['options'].pop('launch', None)
         return payload
 
-    def preview(self, request, actor):
+    def preview(self, request, actor, *, live_run_id=None, dedicated_group=False, live_inventory=None):
         keys = [(x.kind, x.target.profile, x.target.region, x.target.service, x.target.instance) for x in request.items]
         if len(set(keys)) != len(keys):
             raise HTTPException(400, 'Duplicate targets in batch')
-        prepared = [self.prepare(x) for x in request.items]
+        live_group = {'name':'awscc-live-'+live_run_id} if live_run_id and dedicated_group else None
+        prepared = [self.prepare(x,live_group=live_group) for x in request.items]
+        if live_run_id:
+            for item in prepared:
+                item['live_run_id'] = live_run_id
+                if live_inventory is not None:
+                    item['before']['live_inventory'] = live_inventory
         physical = [(x['kind'],)+tuple(x['target'][k] for k in ('partition','account_id','region','service','instance')) for x in prepared]
         if len(set(physical)) != len(physical):
             raise HTTPException(400, 'Duplicate resource operation, including aliases of the same AWS account')
@@ -338,6 +355,7 @@ class Jobs:
                 if old['fingerprint'] != fingerprint:
                     raise HTTPException(409, 'Idempotency key belongs to another task')
                 return self.detail(old['id'])
+            live_runs.validate_submission(c,request_key,items)
             if c.execute("SELECT COUNT(*) FROM v2_items WHERE status='queued'").fetchone()[0] + len(items) > 1000:
                 raise HTTPException(429, 'Task queue is full')
             c.execute('INSERT INTO v2_jobs VALUES(?,?,?,?,?,?,?)', (identifier, request_key, fingerprint, 'queued', actor, now, now))
@@ -410,7 +428,7 @@ class Jobs:
             c.execute('BEGIN IMMEDIATE')
             now = time.time()
             c.execute("UPDATE v2_items SET status='unknown',error='Worker lease expired; verify before retry',lease_until=NULL WHERE status='running' AND lease_until<?", (now,))
-            row = c.execute("""SELECT i.* FROM v2_items i JOIN v2_jobs j ON j.id=i.job_id
+            row = c.execute("""SELECT i.*,j.request_key FROM v2_items i JOIN v2_jobs j ON j.id=i.job_id
                 WHERE i.status IN ('queued','submitted','verifying') AND (i.lease_until IS NULL OR i.lease_until<?)
                 AND NOT EXISTS (SELECT 1 FROM v2_items previous
                   WHERE (previous.job_id=i.job_id OR i.kind IN ('rotate_ip','firewall','boot_retry') OR previous.kind IN ('rotate_ip','firewall','boot_retry'))
@@ -440,10 +458,18 @@ class Jobs:
         target, kind, result, status, error = payload['target'], row['kind'], json.loads(row['result']), 'submitted', ''
         try:
             resources.assert_identity(w, target)
+            if kind=='create' and not checking and row['request_key'].startswith('live/'):
+                with w.db() as c:
+                    live_runs.ensure_create_window(c,row['request_key'].split('/')[1])
             if payload.get('prepare_error'):
                 raise HTTPException(400, payload['prepare_error'])
-            if kind in ('bootstrap_verify','boot_retry') and target['service'] == 'ec2':
-                status,result = boot_records.verify(w,target,row,payload,result)
+            if kind in ('bootstrap_verify','boot_retry','guest_firewall') and target['service'] == 'ec2':
+                current = resources.observe(w,target)
+                if current['state']=='running' and current['generation']==target['generation']:
+                    status,result = boot_records.verify(w,target,row,payload,result)
+                else:
+                    status = 'failed'
+                    result.update(state=current['state'],bootstrap_status='目标实例已变化或停止运行，结束本次核验')
             elif kind == 'rotate_ip':
                 if checking:
                     api = w.mutation_client(target['profile'], target['service'], target['region'])
@@ -464,7 +490,15 @@ class Jobs:
                 api = w.mutation_client(target['profile'], target['service'], target['region'])
                 if kind == 'create':
                     if target['service'] == 'ec2':
-                        if payload.get('firewall_rules') or payload.get('open_cidrs'):
+                        if payload.get('live_group'):
+                            read_api = w.client(target['profile'],'ec2',target['region'])
+                            run_id = payload['live_run_id']
+                            group_id = live_runs.attach_owned_group(w,read_api,api,run_id,payload['live_group'])
+                            payload['aws_args']['NetworkInterfaces'][0]['Groups'] = [group_id]
+                            result['dedicated_group_id'] = group_id
+                            with w.db() as c:
+                                live_runs.ensure_create_window(c,run_id)
+                        elif payload.get('firewall_rules') or payload.get('open_cidrs'):
                             read_api = w.client(target['profile'], 'ec2', target['region'])
                             if payload.get('open_cidrs'):
                                 group_id = firewall.open_group(read_api, api, payload['firewall_vpc_id'], payload['open_cidrs'])
@@ -489,13 +523,17 @@ class Jobs:
                     if kind == 'firewall':
                         read = w.client(target['profile'],'ec2',target['region'])
                         net = firewall.interface_state(read,target['instance'],payload['interface_id'])
-                        if net != payload['before']['interface']:
+                        original = payload['before']['interface']
+                        if any(net.get(field)!=value for field,value in original.items()):
                             raise HTTPException(409,'网卡关联已变化，请重新预览')
                         groups = payload['options']['security_group_ids']
                         if payload.get('open_cidrs'):
                             groups = [firewall.open_group(read,api,net['vpc'],net['cidrs'])]
                         else:
-                            firewall.validate_groups(read,groups,net['vpc'])
+                            found = firewall.validate_groups(read,groups,net['vpc'])
+                            rules = payload['before'].get('requested_group_rules')
+                            if rules is not None and rules!=firewall.group_rules(found):
+                                raise HTTPException(409,'目标安全组的规则已变化，请重新预览')
                         result.update(original_groups=net['groups'],target_groups=sorted(groups),interface_id=net['id'])
                         mutate(api,'modify_network_interface_attribute',target,NetworkInterfaceId=net['id'],Groups=groups)
                     elif kind in ('script', 'bootstrap_verify','bind_key'):
@@ -507,6 +545,13 @@ class Jobs:
                     elif target['service'] == 'ec2':
                         if kind=='delete':
                             result['retained_resources_at_preview'] = payload['before'].get('retained_resources',{})
+                        if kind in ('start', 'reboot') and payload.get('expected_boot_version'):
+                            with w.db() as c:
+                                last = c.execute('SELECT boot_id FROM boot_records WHERE resource=? AND version=? '
+                                                 'ORDER BY started_at DESC LIMIT 1',
+                                                 (boot_records.resource_key(target), payload['expected_boot_version'])).fetchone()
+                            if last:
+                                payload['previous_boot_id'] = last['boot_id']
                         fn = {'delete': 'terminate_instances', 'start': 'start_instances', 'stop': 'stop_instances', 'reboot': 'reboot_instances'}[kind]
                         mutate(api, fn, target, InstanceIds=[target['instance']])
                     else:

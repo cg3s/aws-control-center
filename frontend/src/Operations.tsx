@@ -1,6 +1,5 @@
 import {TransferCosts} from './TransferCosts';
 import {KeyBinding} from './KeyBinding';
-import {AccountHealth} from './AccountHealth';
 import {useState} from 'react';
 import {Alert, Button, Card, Form, Input, Modal, Select, Space, Statistic, Table, Checkbox, message} from 'antd';
 import {api, post, qs, Filters} from './api';
@@ -48,8 +47,7 @@ function AccountSettings({active, epoch, refresh}: {active: string | null; epoch
 }
 type Key = {alias: string; aws_account_id: string; access_key_tail: string; arn:string; created_at:string; verified_at?:string};
 type Role = {alias: string; source_profile: string; role_arn: string};
-export function Accounts({profiles, regions, epoch, refresh, active}: {
-  regions: string[];
+export function Accounts({profiles, epoch, refresh, active}: {
   profiles: string[];
   epoch: number;
   refresh: () => Promise<void>;
@@ -64,7 +62,6 @@ export function Accounts({profiles, regions, epoch, refresh, active}: {
     {title:'ARN',dataIndex:'arn'}, {title:'绑定时间',dataIndex:'created_at'}, {title:'最近验证',dataIndex:'verified_at'},
     {title:'操作',render:(_,x) => <Space><Button onClick={() => setRotate(x.alias)}>轮换密钥</Button><Button onClick={() => void attempt(async () => {const r=await post<{aws_account_id:string}>('/key-accounts/'+x.alias+'/verify'); message.success('STS 验证通过：'+r.aws_account_id); await refresh();})}>验证</Button><Button danger onClick={() => remove('/key-accounts/'+x.alias)}>移除</Button></Space>},
   ]} /><KeyBinding onSaved={refresh}/></Card>
-    {active && <AccountHealth key={active} profile={active} regions={regions} epoch={epoch} refresh={refresh}/>}
     <Modal title="轮换 AWS 密钥" open={!!rotate} onCancel={() => setRotate(undefined)} footer={null} destroyOnHidden>
       {rotate && <KeyBinding key={rotate} alias={rotate} onSaved={async () => {setRotate(undefined); await refresh();}}/>}
     </Modal>

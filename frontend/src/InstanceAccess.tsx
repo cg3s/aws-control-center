@@ -74,12 +74,35 @@ export function InstanceNetwork({target,submit,running,probe}: {
   </>;
 }
 
-export function InstanceKey({target,submit,connection}: {
+export function InstanceKey({target,submit,connection,connections}: {
   target:Target; submit:(items:JobItem[])=>Promise<void>; connection:string;
+  connections:{label:string;value:string}[];
 }) {
-  const [key,setKey] = useState('');
+  const [key,setKey] = useState(''), [channel,setChannel] = useState<'ssh'|'ssm'>('ssh');
+  const [username,setUsername] = useState(''), [selectedConnection,setSelectedConnection] = useState(connection);
+  const manageKey = (remove = false) => void attempt(() => submit([{
+    kind:'bind_key',target,public_key:key,remove_key:remove,
+    ...(channel==='ssm' ? {key_username:username.trim()} : {connection_id:selectedConnection}),
+  }]));
   return <>
-  <Form.Item label="绑定至 SSH 连接用户的公钥"><Input.TextArea value={key} onChange={e=>setKey(e.target.value)}/></Form.Item>
-  <Button disabled={!key.trim()} onClick={()=>void submit([{kind:'bind_key',target,connection_id:connection,public_key:key}])}>预览公钥绑定</Button>
-  <Button danger disabled={!key.trim()} onClick={()=>void submit([{kind:'bind_key',target,connection_id:connection,public_key:key,remove_key:true}])}>验证另一把私钥并移除此公钥</Button></>;
+  <Form.Item label="管理通道">
+    <Select aria-label="管理通道" value={channel} onChange={setChannel} options={[
+      {value:'ssh',label:'已校验主机指纹的 SSH'},{value:'ssm',label:'AWS Systems Manager'},
+    ]}/>
+  </Form.Item>
+  {channel==='ssm' && <Form.Item label="目标 Linux 用户">
+    <Input aria-label="目标 Linux 用户" value={username} onChange={e=>setUsername(e.target.value)} placeholder="例如 ubuntu"/>
+  </Form.Item>}
+  {channel==='ssh' && <Form.Item label="SSH 连接">
+    <Select aria-label="SSH 连接" value={selectedConnection} onChange={setSelectedConnection}
+      options={[{value:'',label:'按实例绑定自动选择'},...connections]}/>
+  </Form.Item>}
+  <Form.Item label={channel==='ssh'?'绑定至 SSH 连接用户的公钥':'添加至目标 Linux 用户的公钥'}>
+    <Input.TextArea aria-label="公钥" value={key} onChange={e=>setKey(e.target.value)}/>
+  </Form.Item>
+  <Space wrap>
+    <Button disabled={!key.trim() || (channel==='ssm' && !/^[a-z_][a-z0-9_-]{0,31}$/.test(username.trim()))}
+      onClick={()=>manageKey()}>预览公钥绑定</Button>
+    {channel==='ssh' && <Button danger disabled={!key.trim()} onClick={()=>manageKey(true)}>验证另一把私钥并移除此公钥</Button>}
+  </Space></>;
 }

@@ -70,6 +70,8 @@ sudo awscc upgrade /path/to/aws-control-center
 
 侧栏按工作区组织。顶部可直接切换已启用的账户。进入「实例」可查看实例和网络，点击「新建实例」后提交会进入「运维 → 任务中心」。实例列表勾选目标后使用「批量操作」，远程命令在列表下方的「SSH 与脚本」。流量监控、规则和通知位于「监控与自动化」，初始化模板、脚本库、SSH 连接和审计位于「运维」。
 
+打开 EC2 的「详情」可分别查看网络、SSH 密钥和开机记录。网络页可核验安全组、路由表和网络 ACL，并通过 SSM 或已绑定的 SSH 连接读取 Linux 系统防火墙状态。SSH 密钥页支持通过 SSM 向指定 Linux 用户添加公钥，也支持通过已校验主机指纹的 SSH 连接维护当前用户的公钥。移除旧公钥前，先用新私钥建立并保存 SSH 连接，系统会实际用这把私钥登录后再移除指定公钥。
+
 - **账户体检**会分别展示本地绑定时间和 AWS 账户创建时间。在“AWS 账户”激活目标账户后查看区域扫描进度。后台按账户分页读取 EC2、VPC 配额，默认每六小时刷新。可以在某一区域加载其他服务并单独刷新。刷新失败时保留上次成功值，账户体检和创建预览都会标注过期缓存。缺失使用量显示“未知”。同一成员账户的费用按 Linked Account ID 筛选。
 - **EC2 创建**的每次开机脚本用于 cloud-init + systemd Linux 镜像。首次脚本成功后启动 `awscc-boot.service`，后续开机由 systemd 执行。任务通过 SSM 或已绑定 SSH 读取退出码。运行中的 EC2 可在实例列表查看开机记录、预览改组、绑定公钥。用另一把私钥验证连接后可移除旧公钥。选择全协议预设时，预览会列出双向放通的地址族。选择已有组时，预览会列出各组的入站和出站规则，规则变化后须重新预览。可单独查看网卡所在子网的路由表和网络 ACL，实例系统防火墙通过 SSH 或 SSM 核验。
 - **成本分析**支持按月同步每日流量明细，查询已填写规则的账户会在后台持续刷新。可按 AWS 账单费用设阈值，或按指定单位填写额度、单价、币种生成报价。Lightsail 套餐超额可按 AWS 的 `DataXfer-Out-Overage-Bytes` 用量类型复核。AWS 账单有延迟；更早的指标预警可在流量监控规则中设置。需要资源、单价、传输两端时可导入同账期标准 CUR CSV。[AWS Lightsail 账单用量类型](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-your-amazon-lightsail-bill.html)
@@ -81,7 +83,7 @@ sudo awscc upgrade /path/to/aws-control-center
 | --- | --- |
 | 绑定与读取 | STS GetCallerIdentity；账户日期需要 `account:GetAccountInformation`；区域发现需要 `ec2:DescribeRegions`；配额需要 `servicequotas:ListServices`、`ListServiceQuotas`、`ListAWSDefaultServiceQuotas`。CloudWatch 用量和 EIP 计数分别使用 `cloudwatch:GetMetricStatistics`、`ec2:DescribeAddresses` |
 | 单台 EC2 演练 | EC2 目录与状态 Describe 权限，包括镜像、规格、子网、安全组、卷、实例属性。写操作使用 `RunInstances`、`CreateTags`、`RebootInstances`、`StopInstances`、`StartInstances`、`TerminateInstances`；`iam:PassRole` 限定到测试角色。按 AWS 支持的资源类型、区域与标签条件收窄 |
-| 可选网络、密钥和 SSM | `ec2:CreateSecurityGroup`、`AuthorizeSecurityGroupIngress`、`AuthorizeSecurityGroupEgress`、`ModifyNetworkInterfaceAttribute`、`ImportKeyPair`。清理演练专用组需要 `ec2:DescribeNetworkInterfaces` 和 `ec2:DeleteSecurityGroup`，写权限可用 `awscc-live-run` 资源标签收窄。网络检查使用 `ec2:DescribeRouteTables` 和 `ec2:DescribeNetworkAcls`。公开镜像目录使用 `ssm:GetParameters`。SSM 核验使用 `ssm:DescribeInstanceInformation`、`SendCommand`、`GetCommandInvocation`。SendCommand 限定到测试实例及所需文档 |
+| 可选网络、密钥和 SSM | `ec2:CreateSecurityGroup`、`AuthorizeSecurityGroupIngress`、`AuthorizeSecurityGroupEgress`、`ModifyNetworkInterfaceAttribute`、`ImportKeyPair`。清理演练专用组需要 `ec2:DescribeNetworkInterfaces` 和 `ec2:DeleteSecurityGroup`，写权限可用 `awscc-live-run` 资源标签收窄。网络检查使用 `ec2:DescribeRouteTables` 和 `ec2:DescribeNetworkAcls`。公开镜像目录使用 `ssm:GetParameters`。SSM 核验和公钥绑定使用 `ssm:SendCommand`、`ssm:GetCommandInvocation`，诊断还使用 `ssm:DescribeInstanceInformation`。SendCommand 限定到允许管理的实例和所需文档 |
 | 成本 | AWS Billing 中启用 Cost Explorer 并提供 `ce:GetCostAndUsage`、`ce:GetDimensionValues`。页面显示查询错误和上次同步时间。上传 CUR 时只导入账期和账户匹配的传输行 |
 
 升级时停止领取新任务，用 SQLite 在线备份或在三个进程停止后一起备份控制库、指标库和凭据密钥。先在副本启动新版本，验证旧模板与未完成任务，再重启实际部署。需要回退时，先用 ClientToken、实例 ID 与任务标签核对升级后产生的资源，再恢复对应数据库和密钥。Linux 执行器的离线回归可用 `bash tests/boot-cycle-smoke.sh` 验证。

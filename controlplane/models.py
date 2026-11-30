@@ -75,6 +75,7 @@ class JobItem(Strict):
                   'firewall', 'bind_key', 'boot_retry', 'guest_firewall']
     public_key: str = Field(default='',max_length=15000)
     remove_key: bool = False
+    key_username: str = Field(default='',pattern=r'^[a-z_][a-z0-9_-]{0,31}$|^$')
     interface_id: str = Field(default='',max_length=64)
     target: Target
     options: CreateOptions = Field(default_factory=CreateOptions)

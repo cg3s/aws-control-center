@@ -3,6 +3,8 @@ import time
 from unittest.mock import patch
 import pytest
 from botocore.exceptions import ClientError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import HTTPException
 from controlplane.models import JobRequest
 from controlplane import resources
@@ -23,6 +25,38 @@ def enqueue(web, data):
 def ready(web, identifier):
     with web.db() as c:
         c.execute('UPDATE v2_items SET lease_until=NULL WHERE job_id=?', (identifier,))
+
+
+def test_bind_public_key_for_linux_user_via_ssm(control):
+    web, _, _, aws = control
+    key = ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode()
+    spec = request('bind_key','ec2')
+    item = spec.items[0]
+    item.public_key, item.key_username = key, 'ubuntu'
+    task = enqueue(web,spec)
+    aws.send_command.return_value = {'Command':{'CommandId':'cmd-key'}}
+    assert web.control_jobs.run_once()
+    argv = aws.send_command.call_args.kwargs
+    assert argv['InstanceIds'] == [item.target.instance]
+    assert 'user=ubuntu' in argv['Parameters']['commands'][0]
+    assert 'runuser -u "$user"' in argv['Parameters']['commands'][0]
+    ready(web,task['id'])
+    aws.get_command_invocation.return_value = {'Status':'InProgress','ResponseCode':-1}
+    assert web.control_jobs.run_once()
+    ready(web,task['id'])
+    aws.get_command_invocation.return_value = {'Status':'Success','ResponseCode':0}
+    assert web.control_jobs.run_once()
+    recorded = web.control_jobs.detail(task['id'])['items'][0]
+    assert recorded['status'] == 'succeeded'
+    assert recorded['result']['user'] == 'ubuntu' and recorded['result']['channel'] == 'ssm'
+    assert key not in json.dumps(recorded)
+    assert aws.send_command.call_count == 1
+
+    item.remove_key = True
+    with pytest.raises(HTTPException,match='SSM 仅用于'):
+        web.control_jobs.preview(spec,'tester')
+    aws.send_command.assert_called_once()
 
 
 def test_ssm_boot_verification_records_real_exit_code(control):

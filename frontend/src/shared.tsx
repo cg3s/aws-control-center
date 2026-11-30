@@ -23,7 +23,8 @@ export function useRemote<T>(path: string | null, epoch = 0) {
 export function ErrorBox({error}: {error?: string}) { return error ? <Alert type="error" showIcon message={error} className="section"/> : null; }
 
 export function taskKindLabel(kind: string) {
-  return ({rotate_ip: '更换动态公网 IPv4', guest_firewall: '核验系统防火墙'} as Record<string,string>)[kind] ?? kind;
+  return ({rotate_ip: '更换动态公网 IPv4', guest_firewall: '核验系统防火墙',
+    bind_key:'管理 SSH 公钥'} as Record<string,string>)[kind] ?? kind;
 }
 
 type PreviewItem = {

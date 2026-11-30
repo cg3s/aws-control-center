@@ -36,7 +36,7 @@ def register(router,web):
 
 
 def bind_script(key,remove=False):
-    # Executed as the authenticated SSH user. Preserve existing authorized-key options.
+    # Executed as the target user. Preserve existing authorized-key options.
     return {'timeout':60,'body':"""set -eu
 umask 077
 mkdir -p "$HOME/.ssh"
@@ -57,3 +57,18 @@ mv -- "$tmp" authorized_keys
     printf '\\n%s\\n' "$key" >> authorized_keys
 fi
 """)}
+
+
+def ssm_bind_command(username, key):
+    # Restrict the file write to the requested Linux user, even though SSM starts as root.
+    user = shlex.quote(username)
+    body = bind_script(key)['body']
+    return f"""set -eu
+user={user}
+entry=$(getent passwd "$user")
+IFS=: read -r login _ _ _ _ home _ <<< "$entry"
+[[ "$login" == "$user" && "$home" == /* && "$home" != / && -d "$home" ]]
+runuser -u "$user" -- env HOME="$home" /bin/bash -s <<'AWSCC_KEY_BIND'
+{body}
+AWSCC_KEY_BIND
+"""

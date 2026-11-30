@@ -5,9 +5,9 @@
 | 链路 | 已核验 | 仍待核验 |
 | --- | --- | --- |
 | 账户绑定与区域配额 | 真实账户通过 STS 校验，可读取创建时间并发现 34 个区域。两个区域的标准按需 vCPU 快照与独立 GetServiceQuota 调用一致。模拟测试覆盖分页、仅默认值、零配额、权限失败后保留过期缓存、别名隔离、分区端点选择 | 69 个扫描项中 67 项已有成功快照。巴林区域的 EC2 和 VPC 配额读取超时，AWS Health Dashboard 将该区域标为服务中断。后台保留错误并重试。[AWS 巴林区域事件](https://health.aws.amazon.com/health/status?eventID=arn%3Aaws%3Ahealth%3Aus-east-2%3A%3Aevent%2FMULTIPLE_SERVICES%2FAWS_MULTIPLE_SERVICES_OPERATIONAL_ISSUE%2FAWS_MULTIPLE_SERVICES_OPERATIONAL_ISSUE_67084_0A6A325AD2F) |
-| EC2、Lightsail 与启动脚本 | Ubuntu 和 Amazon Linux EC2 均通过实际创建、首次脚本、重启、停机后启动及清理验收。另在临时 Ubuntu EC2 验证了三种 root SSH 策略。Lightsail 通过实际创建、首启脚本、SSH 登录和删除验收。测试子网的主路由表和网络 ACL 已经由 AWS API 核实。独立 AWS 回查确认演练专用组与根盘均已清除，共享组保留。模拟回归覆盖创建失败或回执丢失后的清理、归属不符、网卡依赖，以及系统防火墙读取延迟和管理通道不可用 | 新增的系统防火墙核验待在真实 EC2 上复验 |
+| EC2、Lightsail 与启动脚本 | Ubuntu 和 Amazon Linux EC2 均通过实际创建、首次脚本、重启、停机后启动及清理验收。另在临时 Ubuntu EC2 验证了三种 root SSH 策略以及通过 SSM 读取系统防火墙。Lightsail 通过实际创建、首启脚本、SSH 登录和删除验收。测试子网的主路由表和网络 ACL 已经由 AWS API 核实。独立 AWS 回查确认演练专用组与根盘均已清除，共享组保留。模拟回归覆盖 SSM 公钥任务、创建失败或回执丢失后的清理、归属不符、网卡依赖，以及系统防火墙读取延迟和管理通道不可用 | — |
 | 流量费用 | 真实账户同步当前及上一账期。按成员账户、区域、服务和 AWS 用量类型独立查询当月一项 Lightsail 超额，与每日数据累加的费用和数量完全一致。模拟回归覆盖报价、重叠进程投递去重、Telegram 429 的等待时间和页面失败状态。联调机的 Telegram HTTPS 端点可达 | 按要求由人工在测试频道验证 Telegram 实际投递 |
-| 发布与恢复 | 当前版本通过 127 项 Python 回归、前端构建、Linux 开机执行器测试和浏览器烟测。浏览器覆盖六个侧栏入口、实例详情的网络、SSH 密钥和开机记录标签、顶部账户切换与迟到响应、模板 UserData 两种预览、专用安全组登记、创建任务跳转和费用空状态。SQLite 副本验证了备份恢复、幂等迁移及续跑旧任务。前一版本的两套发布清单分装后的三进程冷启动均通过，首页和静态资源一致。提交 `c507453` 的 Compose 和原生 systemd 安装与备份烟测通过。[GitHub Actions 验收记录](https://github.com/cg3s/aws-control-center/actions/runs/46352534853) | 最新本地修订的 Compose 和系统级安装等待下一次仓库 CI 复验 |
+| 发布与恢复 | 当前版本通过 128 项 Python 回归、前端构建、Linux 开机执行器及公钥落盘测试。浏览器烟测覆盖六个侧栏入口、实例详情的网络、SSH 密钥和开机记录标签、顶部账户切换与迟到响应、模板 UserData 两种预览、专用安全组登记、创建任务跳转和费用空状态。SQLite 副本验证了备份恢复、幂等迁移及续跑旧任务。前一版本的两套发布清单分装后的三进程冷启动均通过，首页和静态资源一致。提交 `c507453` 的 Compose 和原生 systemd 安装与备份烟测通过。[GitHub Actions 验收记录](https://github.com/cg3s/aws-control-center/actions/runs/46352534853) | 最新本地修订的 Compose 和系统级安装等待下一次仓库 CI 复验 |
 
 ## 复现
 
@@ -26,4 +26,5 @@
 | EC2 Amazon Linux 2023 x86_64 | `39e51465-9fd3-437f-a839-b5f2b512cd8f` | 创建、重启、停机后开机分别获得 `614bed6d…`、`f9b3ba05…`、`a77f3969…`。每次脚本退出码为 0，最终首次脚本计数为 1、开机脚本计数为 3。AWS 回查为 `terminated`，根盘已释放 |
 | Lightsail Amazon Linux 2023 | `60b8c3d1-a95f-4e43-ab65-09df3bd84f1a` | 创建达到 `running`。使用 AWS 临时 ECDSA SSH 证书并比对 AWS 主机指纹，确认 cloud-init 完成、首次脚本记录 `6cc6ee5c…` 与当前 boot ID 一致、`PermitRootLogin no` 生效。删除任务成功，独立 `GetInstance` 回查返回 `NotFoundException` |
 | EC2 Ubuntu 24.04 LTS root SSH | `c73c9c5e-0252-441d-acc4-0e736da47f10` | 经 SSM 发起多次独立的机内 SSH 连接。允许密码时有效密码和公钥均成功。仅公钥时公钥成功且同一密码被拒绝。禁用 root SSH 后两种登录均被拒绝。实例已终止、根盘已释放 |
+| EC2 Ubuntu 24.04 LTS 系统防火墙 | `490f0010-8779-4020-8cae-7d0605796706` | 通过 SSM 读取五项状态。ufw 未启动，firewalld 检查工具未安装，nftables、iptables 和 ip6tables 本次未发现规则或规则表。实例已终止，根盘和仅出站的专用安全组已清除 |
 | EC2 Ubuntu 24.04 LTS 专用安全组 | `a01632ac-7157-40ce-b650-921b0c9f819c` | 创建预览显示本次演练的组名。实际创建的组有运行标签、无入站规则，SSM 脚本核验成功。终止预览包含专用组 ID 和待核对的卷。终止后清理成功，AWS 独立回查确认专用组与根盘均不存在，原共享组仍在 |

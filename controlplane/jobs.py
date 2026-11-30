@@ -34,7 +34,7 @@ def request_fingerprint(request):
     data = request.model_dump(exclude={'confirm','preview_id'})
     for item in data['items']:
         # Old receipts and prepared previews include all defaults from the old model.
-        for name in ('remove_key','public_key','interface_id'):
+        for name in ('remove_key','public_key','interface_id','key_username'):
             if not item[name]:
                 del item[name]
         options = item['options']
@@ -114,7 +114,16 @@ class Jobs:
                     payload['expected_boot_version'] = saved['version']
             if item.kind == 'rotate_ip':
                 ip_rotation.validate(target, current)
-            if item.kind in ('script', 'bootstrap_verify','bind_key'):
+            if item.kind == 'bind_key' and (target['service'] != 'ec2' or current['state'] != 'running'):
+                raise HTTPException(409,'请选择运行中的 EC2 实例')
+            if item.kind == 'bind_key' and item.key_username:
+                if item.remove_key or item.connection_id:
+                    raise HTTPException(400,'SSM 仅用于向指定系统用户添加公钥')
+                key,fingerprint = keys.public_key(item.public_key)
+                payload['before']['key_binding'] = {'user':item.key_username,'fingerprint':fingerprint,
+                                                    'operation':'add','channel':'ssm'}
+                payload['ssm_key_command'] = keys.ssm_bind_command(item.key_username,key)
+            elif item.kind in ('script', 'bootstrap_verify','bind_key'):
                 connection_id = item.connection_id
                 if not connection_id:
                     resource_key = '/'.join([partition, account, target['region'], target['service'], target['instance']])
@@ -133,8 +142,6 @@ class Jobs:
                     parameters |= {'AWSCC_INSTANCE': target['instance'], 'AWSCC_REGION': target['region'], 'AWSCC_PROFILE': target['profile']}
                     payload['script']['body'] = '\n'.join('export '+k+'='+shlex.quote(v) for k,v in parameters.items())+'\n'+payload['script']['body']
                 elif item.kind == 'bind_key':
-                    if target['service']!='ec2' or current['state']!='running':
-                        raise HTTPException(409,'请选择运行中的 EC2 实例')
                     key,fingerprint = keys.public_key(item.public_key)
                     payload['connection']['sudo'] = False
                     if item.remove_key:
@@ -143,7 +150,7 @@ class Jobs:
                             raise HTTPException(409,'移除旧公钥需要使用另一把私钥绑定 SSH 连接')
                         payload['connection']['password'] = ''
                     payload['before']['key_binding'] = {'user':payload['connection']['username'],'fingerprint':fingerprint,
-                                                        'operation':'remove' if item.remove_key else 'add'}
+                                                        'operation':'remove' if item.remove_key else 'add','channel':'ssh'}
                     payload['script'] = keys.bind_script(key,item.remove_key)
                 else:
                     payload['script'] = {'body': VERIFY_BOOT if target['service'] == 'ec2' else 'cloud-init status --wait --long',
@@ -470,6 +477,8 @@ class Jobs:
                 else:
                     status = 'failed'
                     result.update(state=current['state'],bootstrap_status='目标实例已变化或停止运行，结束本次核验')
+            elif kind == 'bind_key' and payload.get('ssm_key_command'):
+                status = self.advance_ssm_key(row, payload, result, checking)
             elif kind == 'rotate_ip':
                 if checking:
                     api = w.mutation_client(target['profile'], target['service'], target['region'])
@@ -578,6 +587,37 @@ class Jobs:
         w.audit('task-worker', 'task', profile=target['profile'], region=target['region'], service=target['service'],
                 resource=target['instance'], operation=kind, result=status, detail=error)
         return True
+
+    def advance_ssm_key(self, row, payload, result, checking):
+        target = payload['target']
+        w = self.web
+        profile, region, instance = (target[k] for k in ('profile','region','instance'))
+        if not checking:
+            current = resources.observe(w,target)
+            if current['generation'] != target['generation'] or current['state'] != 'running':
+                raise HTTPException(409,'目标实例已变化或停止运行，请重新预览')
+            ssm = w.mutation_client(profile,'ssm',region)
+            reply = mutate(ssm,'send_command',target,InstanceIds=[instance],DocumentName='AWS-RunShellScript',
+                           Parameters={'commands':["bash <<'AWSCC_KEY_COMMAND'\n"+payload['ssm_key_command']+'\nAWSCC_KEY_COMMAND'],
+                                       'executionTimeout':['60']},TimeoutSeconds=60)
+            result.update(payload['before']['key_binding'],ssm_command=reply['Command']['CommandId'])
+            return 'verifying'
+        if not result.get('ssm_command'):
+            return 'unknown'
+        expires = time.time()-datetime.fromisoformat(row['attempted_at']).timestamp() > 180
+        try:
+            invocation = w.client(profile,'ssm',region).get_command_invocation(
+                CommandId=result['ssm_command'],InstanceId=instance)
+        except ClientError as exc:
+            if exc.response['Error']['Code'] != 'InvocationDoesNotExist':
+                raise
+            return 'unknown' if expires else 'verifying'
+        state = invocation['Status']
+        result['ssm_status'] = state
+        if state in ('Pending','InProgress','Delayed'):
+            return 'unknown' if expires else 'verifying'
+        result['exit_code'] = invocation.get('ResponseCode',-1)
+        return 'succeeded' if state == 'Success' and result['exit_code'] == 0 else 'failed'
 
     def check(self, row, payload, result):
         target = dict(payload['target'])

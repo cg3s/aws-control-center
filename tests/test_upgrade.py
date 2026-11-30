@@ -94,7 +94,7 @@ def test_restore_pre_upgrade_database_and_resume_task(control,tmp_path,monkeypat
     for item in old['items']:
         for k in ('remove_key','public_key','interface_id','key_username'):
             item.pop(k)
-        for k in ('inherit_user_data','open_firewall'):
+        for k in ('inherit_user_data','open_firewall','lightsail_firewall'):
             item['options'].pop(k)
         item['options']['launch'].pop('every_boot')
     assert hashlib.sha256(encode(old).encode()).hexdigest()==request_fingerprint(job)

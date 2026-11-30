@@ -1,6 +1,7 @@
 import {useEffect, useState, useRef} from 'react';
-import {Alert, Button, Input, Modal, Space, Table, Typography, message} from 'antd';
+import {Alert, Button, Checkbox, Input, Modal, Space, Table, Typography, message} from 'antd';
 import {api, post, JobItem, Task} from './api';
+import type {LightsailPolicy} from './LightsailFirewall';
 
 export async function attempt(work: () => Promise<unknown>) {
   try { await work(); } catch (e) { message.error(String(e)); }
@@ -38,12 +39,15 @@ type PreviewItem = {
   launch_summary?: Record<string,unknown>;
   quota_check?: {name:string;remaining:number|null;unit:string;checked_at:string;stale?:boolean};
   firewall_rules?: {protocol: string; from_port: number; to_port: number; cidr: string}[];
+  lightsail_firewall?: LightsailPolicy|null;
 };
 export type Preview = {preview_id: string; confirmation: string; items: PreviewItem[]; note: string};
 const rootLoginLabels = {disabled: '禁止', key: '仅密钥', password: '允许密码'};
 export function useTaskSubmission(done: () => void) {
   const [pending, setPending] = useState<{request: {request_key: string; items: JobItem[]}; preview: Preview}>(), [busy, setBusy] = useState(false), [confirm, setConfirm] = useState('');
   const rotatingIp = pending?.preview.items.every(item => item.kind === 'rotate_ip');
+  const deleting = pending?.preview.items.some(item=>item.kind==='delete');
+  const checkbox = deleting || pending?.preview.items.some(item=>item.kind==='create');
   const submit = async (items: JobItem[]) => {
     if (!items.length) return;
     setBusy(true);
@@ -57,7 +61,7 @@ export function useTaskSubmission(done: () => void) {
     onCancel={() => {if (!busy) setPending(undefined);}} okText={rotatingIp ? '确认更换' : '提交任务'}
     okButtonProps={{danger: true, disabled: !rotatingIp && confirm !== pending?.preview.confirmation}}
     onOk={async () => {
-      if (!pending || busy) return;
+      if (!pending || busy || (!rotatingIp && confirm !== pending.preview.confirmation)) return;
       setBusy(true);
       try {
         const task = await post<Task>('/tasks', {...pending.request, preview_id: pending.preview.preview_id,
@@ -76,7 +80,7 @@ export function useTaskSubmission(done: () => void) {
       ...(pending?.preview.items.some(item => item.ssh_policy) ? [{title: 'root SSH', render: (_: unknown, {ssh_policy}: PreviewItem) => ssh_policy
         ? `${rootLoginLabels[ssh_policy.root_login]} · SSH 密码认证${ssh_policy.password_auth ? '启用' : '关闭'}` : '—'}] : []),
     ]} expandable={{
-      rowExpandable: x => !!(x.before || x.firewall_rules?.length || x.quota_check || x.launch_summary),
+      rowExpandable: x => !!(x.before || x.firewall_rules?.length || x.quota_check || x.launch_summary || x.lightsail_firewall),
       expandedRowRender: x => <>
         {x.launch_summary && <pre className="detail">{JSON.stringify(x.launch_summary,null,2)}</pre>}
         {x.quota_check && <div>{x.quota_check.name} · 剩余 {x.quota_check.remaining ?? '未知'} {x.quota_check.unit} · {x.quota_check.checked_at}
@@ -85,12 +89,24 @@ export function useTaskSubmission(done: () => void) {
         {x.firewall_rules?.map((rule, index) => <div key={index}>
           {rule.protocol.toUpperCase()} {rule.from_port}{rule.to_port !== rule.from_port ? `–${rule.to_port}` : ''} · {rule.cidr}
         </div>)}
+        {x.lightsail_firewall && (['ipv4','ipv6'] as const).map(family=>{
+          const rules=x.lightsail_firewall?.[family];
+          return <div key={family}><strong>{family==='ipv4'?'IPv4':'IPv6'} 防火墙</strong>
+            {rules==null?<div>沿用 AWS 默认规则</div>:!rules.length?<div>关闭全部公网入站</div>:
+              rules.map((rule,index)=><div key={index}>{rule.protocol.toUpperCase()} {rule.from_port} / {rule.to_port} · {
+                [...rule.sources,...(rule.browser_access?['Lightsail 网页连接']:[])].join('、') || '所有来源'}</div>)}
+          </div>;
+        })}
       </>,
     }}/>
     {pending?.preview.items.some(x => x.firewall_rules?.length) &&
       <Alert type="info" message="已配置 AWS 入站防火墙。展开实例行可核对将应用的端口和来源。"/>}
     {!rotatingIp && <Typography.Paragraph>{pending?.preview.note}</Typography.Paragraph>}
-    {!rotatingIp && <Space direction="vertical"><Typography.Text>输入 {pending?.preview.confirmation} 确认以上固定目标清单</Typography.Text><Input value={confirm} onChange={e => setConfirm(e.target.value)}/></Space>}
+    {checkbox && <Checkbox checked={confirm===pending?.preview.confirmation}
+      onChange={e=>setConfirm(e.target.checked ? pending!.preview.confirmation : '')}>
+      {deleting?'我已核对目标并确认删除':'我已核对目标并确认创建'}
+    </Checkbox>}
+    {!rotatingIp && !checkbox && <Space direction="vertical"><Typography.Text>输入 {pending?.preview.confirmation} 确认以上固定目标清单</Typography.Text><Input value={confirm} onChange={e => setConfirm(e.target.value)}/></Space>}
   </Modal>;
   const review = (request:{request_key:string;items:JobItem[]},preview:Preview) => {
     setPending({request,preview}); setConfirm('');

@@ -1,6 +1,7 @@
 """AWS ingress rules for new instances."""
 import hashlib
 import json
+from ipaddress import ip_network
 from threading import Lock
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -22,6 +23,49 @@ def lightsail_ports(rules):
              'cidrs': [cidr for cidr in cidrs if ':' not in cidr],
              'ipv6Cidrs': [cidr for cidr in cidrs if ':' in cidr]}
             for protocol, start, end, cidrs in grouped(rules)]
+
+
+LIGHTSAIL_SOURCES = {'ipv4':'cidrs', 'ipv6':'ipv6Cidrs'}
+LIGHTSAIL_ALL = {'ipv4':'0.0.0.0/0', 'ipv6':'::/0'}
+
+
+def lightsail_port_key(port):
+    protocol = port['protocol']
+    if protocol == '-1':
+        protocol = 'all'
+    return protocol, port.get('fromPort',-1), port.get('toPort',-1)
+
+
+def lightsail_port_rows(ports):
+    return {(lightsail_port_key(port),field,value) for port in ports if port.get('state','open')=='open'
+            for field in ('cidrs','ipv6Cidrs','cidrListAliases')
+            for value in (port.get(field) or [])}
+
+
+def lightsail_desired_ports(policy, actual):
+    ports = {}
+
+    def fields(key):
+        protocol, start, end = key
+        return ports.setdefault(key, {'protocol':protocol,'fromPort':start,'toPort':end})
+
+    for family, field in LIGHTSAIL_SOURCES.items():
+        rules = policy.get(family)
+        if rules is None:
+            keep = {field, 'cidrListAliases'} if family == 'ipv4' else {field}
+            for key, source_field, value in lightsail_port_rows(actual):
+                if source_field in keep:
+                    fields(key).setdefault(source_field,set()).add(value)
+            continue
+        for rule in rules:
+            entry = fields((rule['protocol'],rule['from_port'],rule['to_port']))
+            sources = rule['sources'] or ([] if rule['browser_access'] else [LIGHTSAIL_ALL[family]])
+            if sources:
+                entry.setdefault(field,set()).update(sources)
+            if rule['browser_access']:
+                entry.setdefault('cidrListAliases',set()).add('lightsail-connect')
+    return [{field: sorted(values) if isinstance(values,set) else values for field,values in ports[key].items()}
+            for key in sorted(ports)]
 
 
 def ec2_permissions(rules):
@@ -107,16 +151,29 @@ def open_group(read_api, write_api, vpc_id, cidrs):
         return group_id
 
 
-def lightsail_state(read_api, write_api, name, rules, result):
-    requested = lightsail_ports(rules)
+def lightsail_state(read_api, write_api, name, rules, result, *, policy=None):
+    def unscoped(port):
+        return port.get('state','open') == 'open' and not any(port.get(field)
+            for field in ('cidrs','ipv6Cidrs','cidrListAliases'))
 
     def normalize(ports):
-        return {(port['protocol'], port['fromPort'], port['toPort'], source)
-                for port in ports
-                for source in (port.get('cidrs', []) + port.get('ipv6Cidrs', []) + port.get('cidrListAliases', []) or ['unscoped'])}
+        rows = {(key,field,str(ip_network(source,strict=False)) if field!='cidrListAliases' else source)
+                for key,field,source in lightsail_port_rows(ports)}
+        return rows | {(lightsail_port_key(port),'unscoped','') for port in ports if unscoped(port)}
 
     actual = read_api.get_instance_port_states(instanceName=name)['portStates']
-    if normalize([port for port in actual if port.get('state', 'open') == 'open']) == normalize(requested):
+    if policy is None:
+        requested = lightsail_ports(rules)
+    else:
+        if 'firewall_expected' not in result:
+            if any(policy.get(family) is None for family in LIGHTSAIL_SOURCES):
+                if not actual:
+                    return 'verifying'
+                if any(unscoped(port) for port in actual):
+                    raise HTTPException(409,'AWS 返回了无来源的默认规则，无法安全保留另一地址族')
+            result['firewall_expected'] = lightsail_desired_ports(policy,actual)
+        requested = result['firewall_expected']
+    if normalize(actual) == normalize(requested):
         result['firewall_status'] = 'applied'
         result.pop('firewall_error', None)
         return 'succeeded'

@@ -2,6 +2,8 @@ import pytest
 from botocore.exceptions import ClientError
 from test_tasks import enqueue, ready, request
 from controlplane import firewall, resources
+from controlplane.models import LightsailFirewall
+from pydantic import ValidationError
 
 
 RULES = [
@@ -97,6 +99,62 @@ def test_lightsail_ambiguous_firewall_update_is_read_back_without_resending(cont
     aws.get_instance_port_states.return_value = {'portStates': firewall.lightsail_ports(RULES)}
     assert firewall.lightsail_state(aws, aws, 'node', RULES, result) == 'succeeded'
     assert aws.put_instance_public_ports.call_count == 1
+
+
+def test_lightsail_native_creation_keeps_other_family_and_maps_sources(control,monkeypatch):
+    web,_,_,aws = control
+    monkeypatch.setattr(resources, 'catalog', lambda *args: {'bundles': [{'id':'micro','price_usd_per_month':5}],
+                        'blueprints': [{'id':'debian'}], 'zones':['us-east-1a']})
+    aws.get_instance.side_effect = ClientError({'Error':{'Code':'NotFoundException'}},'GetInstance')
+    job = request('create',bundle_id='micro',blueprint_id='debian',lightsail_firewall={'ipv4':[
+        {'protocol':'tcp','from_port':22,'to_port':22,'browser_access':True,
+         'sources':['192.0.2.4-192.0.2.7']},
+        {'protocol':'icmp','from_port':8,'to_port':-1},
+        {'protocol':'all','from_port':0,'to_port':65535,'sources':['203.0.113.5']},
+    ]})
+    preview = web.control_jobs.preview(job,'tester')['items'][0]['lightsail_firewall']
+    assert preview['ipv4'][0]['sources'] == ['192.0.2.4/30'] and preview['ipv6'] is None
+    task = enqueue(web,job)
+    assert web.control_jobs.run_once()
+    aws.get_instance.side_effect = None
+    aws.get_instance.return_value = {'instance':{'name':'node','state':{'name':'running'},
+        'tags':aws.create_instances.call_args.kwargs['tags']}}
+    aws.get_instance_port_states.return_value = {'portStates':[
+        {'protocol':'tcp','fromPort':80,'toPort':80,'cidrs':['0.0.0.0/0'],'ipv6Cidrs':['::/0']},
+    ]}
+    aws.put_instance_public_ports.return_value = {'operation':{'id':'firewall-op'}}
+    ready(web,task['id'])
+    assert web.control_jobs.run_once()
+    expected = [
+        {'protocol':'all','fromPort':0,'toPort':65535,'cidrs':['203.0.113.5/32']},
+        {'protocol':'icmp','fromPort':8,'toPort':-1,'cidrs':['0.0.0.0/0']},
+        {'protocol':'tcp','fromPort':22,'toPort':22,'cidrs':['192.0.2.4/30'],'cidrListAliases':['lightsail-connect']},
+        {'protocol':'tcp','fromPort':80,'toPort':80,'ipv6Cidrs':['::/0']},
+    ]
+    aws.put_instance_public_ports.assert_called_once_with(instanceName='node',portInfos=expected)
+    readback = [dict(port,protocol='-1') if port['protocol']=='all' else port for port in expected]
+    aws.get_instance_port_states.return_value = {'portStates':readback}
+    ready(web,task['id'])
+    assert web.control_jobs.run_once()
+    item = web.control_jobs.detail(task['id'])['items'][0]
+    assert item['status'] == 'succeeded' and item['result']['firewall_status'] == 'applied'
+
+
+def test_lightsail_native_firewall_distinguishes_unset_and_empty():
+    actual = [{'protocol':'tcp','fromPort':22,'toPort':22,'cidrs':['0.0.0.0/0'],
+               'ipv6Cidrs':['::/0'],'cidrListAliases':['lightsail-connect']}]
+    rules = LightsailFirewall(ipv6=[]).model_dump()
+    assert firewall.lightsail_desired_ports(rules,actual) == [
+        {'protocol':'tcp','fromPort':22,'toPort':22,'cidrs':['0.0.0.0/0'],'cidrListAliases':['lightsail-connect']},
+    ]
+    rules = LightsailFirewall(ipv4=[],ipv6=[{'protocol':'icmpv6','from_port':128,'to_port':0}]).model_dump()
+    assert firewall.lightsail_desired_ports(rules,actual) == [
+        {'protocol':'icmpv6','fromPort':128,'toPort':0,'ipv6Cidrs':['::/0']},
+    ]
+    with pytest.raises(ValidationError,match='firewall IP family'):
+        LightsailFirewall(ipv6=[{'protocol':'tcp','from_port':443,'to_port':443,'sources':['203.0.113.1']}])
+    with pytest.raises(ValidationError,match='0–65535'):
+        LightsailFirewall(ipv4=[{'protocol':'all','from_port':22,'to_port':22}])
 
 
 def test_network_context_uses_main_route_table_and_reports_acl_denial(control):

@@ -38,7 +38,7 @@ def request_fingerprint(request):
             if not item[name]:
                 del item[name]
         options = item['options']
-        for name in ('open_firewall','inherit_user_data'):
+        for name in ('open_firewall','inherit_user_data','lightsail_firewall'):
             if not options[name]:
                 del options[name]
         if not options['launch']['every_boot']:
@@ -174,6 +174,9 @@ class Jobs:
             launch.update({k: options['launch'][k] for k in item.options.launch.model_fields_set})
             payload['bootstrap_version'] = template['version']
         initialization = Launch(**launch)
+        lightsail_firewall = options['lightsail_firewall']
+        if lightsail_firewall is not None and target['service'] != 'lightsail':
+            raise HTTPException(400,'Lightsail 防火墙仅适用于 Lightsail')
         if options['open_firewall'] and (target['service'] != 'ec2' or initialization.firewall_rules):
             raise HTTPException(400, '双向全协议预设仅用于 EC2，不能与自定义规则同时使用')
         if options['inherit_user_data'] and (not options['launch_template_id'] or target['service'] != 'ec2' or
@@ -183,7 +186,7 @@ class Jobs:
         if initialization.every_boot:
             payload['expected_boot_version'] = hashlib.sha256(initialization.every_boot.replace('\r\n','\n').encode()).hexdigest()
         rules = [rule.model_dump() for rule in initialization.firewall_rules]
-        if rules:
+        if rules and lightsail_firewall is None:
             payload['firewall_rules'] = rules
         payload['ssh_policy'] = {'root_login': initialization.root_login, 'password_auth': initialization.password_auth,
                                  'root_password_set': bool(initialization.root_password)}
@@ -194,6 +197,10 @@ class Jobs:
             blueprint = next((b for b in catalog['blueprints'] if b['id'] == options['blueprint_id']), None)
             if not bundle or not blueprint or 'windows' in options['blueprint_id'].lower():
                 raise HTTPException(400, 'Choose an available Linux blueprint and bundle')
+            if lightsail_firewall is not None:
+                if bundle.get('public_ipv4') == 0 and lightsail_firewall['ipv4'] is not None:
+                    raise HTTPException(400,'所选 Lightsail 套餐没有公网 IPv4，请保留 IPv4 默认设置')
+                payload['lightsail_firewall'] = lightsail_firewall
             zone = options['availability_zone'] or next(iter(catalog['zones']), '')
             if zone not in catalog['zones']:
                 raise HTTPException(400, 'Unavailable zone')
@@ -334,7 +341,8 @@ class Jobs:
                     'template_userdata': x.get('template_userdata'), 'open_cidrs': x.get('open_cidrs', []),
                     'quota_check': x.get('quota_check'),
                     'launch_summary': x.get('launch_summary'),
-                    'firewall_rules': x.get('firewall_rules', [])} for x in prepared],
+                    'firewall_rules': x.get('firewall_rules', []),
+                    'lightsail_firewall':x.get('lightsail_firewall')} for x in prepared],
                 'confirmation': 'DELETE' if any(x.kind == 'delete' for x in request.items) else 'EXECUTE',
                 'note': 'EC2 price is not estimated. Retained disks and IPs may continue to incur charges.'}
 
@@ -656,10 +664,13 @@ class Jobs:
             if not any(t.get('key') == 'awscc-task' and t.get('value') == row['id'] for t in x.get('tags', [])):
                 waiting = time.time()-datetime.fromisoformat(row['attempted_at']).timestamp() < 1800
                 return ('verifying' if waiting else 'unknown'), result | {'state': current['state'], 'note': 'Task ownership not verified'}
-            if payload.get('firewall_rules'):
+            policy = payload.get('lightsail_firewall')
+            custom = policy is not None and any(rules is not None for rules in policy.values())
+            if current['state']=='running' and (payload.get('firewall_rules') or custom):
                 write_api = self.web.mutation_client(target['profile'], 'lightsail', target['region'])
                 result['state'] = current['state']
-                firewall_state = firewall.lightsail_state(read_api, write_api, target['instance'], payload['firewall_rules'], result)
+                firewall_state = firewall.lightsail_state(read_api, write_api, target['instance'],
+                    payload.get('firewall_rules',[]), result, policy=policy)
                 if firewall_state != 'succeeded':
                     if firewall_state == 'verifying' and time.time()-datetime.fromisoformat(row['attempted_at']).timestamp() > 1800:
                         return 'unknown', result

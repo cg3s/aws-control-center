@@ -105,7 +105,9 @@ sudo awscc upgrade /path/to/aws-control-center
 
 如需在现有实例恢复 root SSH，在 `/etc/ssh/sshd_config` 的全局区检查 `PermitRootLogin yes`、`PasswordAuthentication yes` 和 `PubkeyAuthentication yes`。如镜像对 root 有 `Match` 规则，确认该规则也允许所选认证方式。公钥放在 `/root/.ssh/authorized_keys`，目录权限为 `700`，文件权限为 `600`。保留当前 AWS 控制台会话，运行 `sudo sshd -t` 校验配置后再重载 `ssh` 或 `sshd` 服务，并在新会话中测试。
 
-初始化模板的 AWS 入站规则支持 TCP/UDP、端口范围和 IPv4/IPv6 来源。规则为空时沿用服务原有设置。配置规则时，EC2 在启动前为该 VPC 创建或复用专用安全组，既有安全组的规则不受影响。Lightsail 先创建实例，再用模板替换默认公网入站规则并核对结果。需要登录 SSH 时，请在模板中包含 TCP 22 和允许连接的来源。
+EC2 初始化模板支持 TCP/UDP、端口范围和 IPv4/IPv6 来源。配置规则时，EC2 在启动前为该 VPC 创建或复用专用安全组。
+
+Lightsail 新建页按 IPv4 和 IPv6 分别配置公网入站防火墙。默认沿用镜像的 AWS 规则。开启某一侧的自定义后，可选择 SSH、DNS 等应用预设、全部协议、全部 TCP/UDP、ICMP 或自定义范围。限制 SSH 来源时可为 IPv4 额外允许 Lightsail 网页 SSH。未自定义的地址族保留镜像默认规则，自定义侧清空规则会关闭这一侧的所有公网入站。出站始终由 Lightsail 放行。已有初始化模板的规则会按地址族带入新建页。在创建或删除预览中勾选确认后提交。 [AWS Lightsail 防火墙](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-firewall-and-port-mappings-in-amazon-lightsail.html)
 
 在「实例 → 实例列表」勾选正在运行、使用动态公网 IPv4 的实例，选择「批量操作 → 更换公网 IP」。EC2 通过主网卡重新分配动态地址，需要只有一块网卡。Lightsail 按账户和区域逐台绑定、解绑并释放任务专用的临时静态 IP，需要空闲的静态 IP 配额。更换期间公网连接会中断。任务中心显示原地址和核验后的新地址。
 

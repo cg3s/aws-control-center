@@ -4,8 +4,9 @@ import {api, post, qs, Filters, Target, Task, Configuration} from './api';
 import {attempt, ErrorBox, taskKindLabel, useRemote, useTaskSubmission} from './shared';
 import {ImportKey} from './InstanceAccess';
 import {FirewallFields} from './FirewallFields';
+import {defaultLightsailFirewall, legacyLightsailRules, LightsailDraft, LightsailFirewallFields, prepareLightsailFirewall} from './LightsailFirewall';
 
-export type Catalog = {bundles?: {id: string; name: string; price_usd_per_month: number}[]; blueprints?: {id: string; name: string}[]; zones?: string[];
+export type Catalog = {bundles?: {id: string; name: string; price_usd_per_month: number; public_ipv4?:number}[]; blueprints?: {id: string; name: string}[]; zones?: string[];
   subnets?: {SubnetId: string; VpcId: string; AvailabilityZone: string}[]; security_groups?: {GroupId: string; GroupName: string; VpcId: string}[];
   instance_types?: {InstanceType: string}[]; images?: {ImageId: string; Name: string}[]; key_pairs?: {KeyName: string}[]; launch_templates?: {LaunchTemplateId: string; LaunchTemplateName: string}[]};
 type Values = {names: string; launch: object; tags_json?: string; [key: string]: unknown};
@@ -13,6 +14,7 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
   const [service, setService] = useState(filters.service==='lightsail'?'lightsail':'ec2'), [mode, setMode] = useState('form'), [catalog, setCatalog] = useState<Catalog>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [reload, setReload] = useState(0);
   const [form] = Form.useForm();
   const [importOpen,setImportOpen] = useState(false);
+  const [lightsailFirewall,setLightsailFirewall] = useState<LightsailDraft>(defaultLightsailFirewall);
   const templates = useRemote<{items: Configuration[]}>('/configurations?kind=bootstrap', epoch);
   const jobs = useTaskSubmission(onSubmitted);
   const specific = filters.region !== 'all';
@@ -20,10 +22,13 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
   const firewallRules = Form.useWatch(['launch', 'firewall_rules'], form);
   const openFirewall = Form.useWatch('open_firewall', form);
   const hasFirewall = !!firewallRules?.length || openFirewall;
+  const bundleId = Form.useWatch('bundle_id', form);
+  const publicIpv4 = catalog?.bundles?.find(bundle=>bundle.id===bundleId)?.public_ipv4 !== 0;
   const subnet = Form.useWatch('subnet_id', form), vpc = catalog?.subnets?.find(x => x.SubnetId === subnet)?.VpcId;
   const applyTemplate = (id?: string) => {
     const template = templates.data?.items.find(x => x.id === id);
     if (id) form.setFieldValue('open_firewall', false);
+    if (service==='lightsail') setLightsailFirewall(legacyLightsailRules(template?.payload.firewall_rules));
     const rootPassword = form.getFieldValue(['launch', 'root_password']);
     form.setFieldValue('launch', {
       root_login: 'disabled', password_auth: false, firewall_rules: [], ...template?.payload, root_password: rootPassword,
@@ -38,12 +43,15 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
       .finally(() => {if (current) setLoading(false);});
     return () => {current = false;};
   }, [filters.profile, filters.region, service, specific, reload]);
-  return <Card title="创建实例与 DIY 初始化"><Alert type="info" message="选择具体区域后加载选项。启动模板版本必须固定；root 配置适用于 Linux。"/><Space className="section"><Select value={service} onChange={s => {setService(s); setCatalog(undefined); form.resetFields();}} options={['lightsail', 'ec2'].map(value => ({value, label: value}))}/><Button disabled={!specific} loading={loading} onClick={() => setReload(x => x+1)}>刷新区域选项</Button></Space><ErrorBox error={error}/>
+  return <Card title="创建实例与 DIY 初始化"><Alert type="info" message="选择具体区域后加载选项。启动模板版本必须固定；root 配置适用于 Linux。"/><Space className="section"><Select aria-label="云服务" value={service} onChange={s => {setService(s); setCatalog(undefined); form.resetFields();setLightsailFirewall(defaultLightsailFirewall);}} options={['lightsail', 'ec2'].map(value => ({value, label: value}))}/><Button disabled={!specific} loading={loading} onClick={() => setReload(x => x+1)}>刷新区域选项</Button></Space><ErrorBox error={error}/>
     <Form form={form} layout="vertical" className="section" initialValues={{open_firewall:true, disk_gib: 20, public_ip: false, launch: {root_login: 'disabled', password_auth: false}}}
       onFinish={(values: Values) => void attempt(async () => {
         const {names, tags_json, ...options} = values;
         options.open_firewall = service === 'ec2' && !!options.open_firewall;
         options.inherit_user_data = service === 'ec2' && mode === 'template' && !!options.inherit_user_data;
+        if (service === 'lightsail') options.lightsail_firewall = prepareLightsailFirewall({
+          ...lightsailFirewall,ipv4:publicIpv4 ? lightsailFirewall.ipv4 : null,
+        });
         const tags = tags_json ? JSON.parse(tags_json) as Record<string, string> : {};
         const targets = names.split(/[\s,，]+/).filter(Boolean).map(instance => ({profile: filters.profile, region: filters.region, service, instance} as Target));
         if (targets.length > 100) throw new Error('每批最多 100 台');
@@ -86,7 +94,8 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
       <Form.Item name={['launch', 'password_auth']} valuePropName="checked"><Checkbox>启用 SSH 密码认证</Checkbox></Form.Item>
       {service === 'ec2' && <Form.Item name={['launch', 'every_boot']} label="每次开机 Bash 脚本（含首次）" extra="适用于安装了 cloud-init 和 systemd 的 Linux 镜像"><Input.TextArea rows={7}/></Form.Item>}
       <Form.Item name={['launch', 'user_data']} label="首次启动 Bash 脚本"><Input.TextArea rows={7} placeholder={'#!/bin/bash\nset -e\n'}/></Form.Item>
-      {(service !== 'ec2' || !openFirewall) && <FirewallFields name={['launch', 'firewall_rules']}/>}
+      {service==='lightsail' ? <LightsailFirewallFields value={lightsailFirewall} onChange={setLightsailFirewall} publicIpv4={publicIpv4}/> :
+        !openFirewall && <FirewallFields name={['launch', 'firewall_rules']}/>}
       <Button type="primary" htmlType="submit" disabled={!specific || !catalog} loading={jobs.busy}>预览目标与配置</Button>
     </Form>{jobs.modal}<Modal open={importOpen} footer={null} destroyOnHidden title="导入区域公钥" onCancel={()=>setImportOpen(false)}>
       <ImportKey profile={filters.profile} region={filters.region} done={name=>{setImportOpen(false);form.setFieldValue('key_pair_name',name);setReload(v=>v+1);}}/>

@@ -47,6 +47,12 @@ def paginator(operation):
     return page_stream
 aws.get_paginator.side_effect = paginator
 aws.get_instance.return_value = {'instance': {'name': 'demo-lightsail', 'arn': 'arn:demo', 'createdAt': '2026-11-01', 'state': {'name': 'running'}, 'publicIpAddress': '1.1.1.1'}}
+lightsail_fixture = aws.get_instance.return_value
+def get_fixture_instance(instanceName):
+    if instanceName == 'demo-lightsail':
+        return lightsail_fixture
+    raise app.ClientError({'Error':{'Code':'NotFoundException'}},'GetInstance')
+aws.get_instance.side_effect = get_fixture_instance
 aws.get_bundles.return_value = {'bundles': [{'bundleId': 'micro', 'name': 'Micro', 'price': 5, 'transferPerMonthInGb': 1024}]}
 aws.get_blueprints.return_value = {'blueprints': [{'blueprintId': 'debian', 'name': 'Debian', 'platform': 'LINUX_UNIX'}]}
 aws.get_regions.return_value = {'regions': [{'name': 'us-east-1', 'availabilityZones': [{'zoneName': 'us-east-1a'}]}]}

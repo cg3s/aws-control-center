@@ -216,7 +216,8 @@ def catalog(web, profile, region, service):
         blueprints = all_pages(api.get_blueprints, 'blueprints', includeInactive=False)
         selected = next((r for r in api.get_regions(includeAvailabilityZones=True).get('regions', []) if r['name'] == region), {})
         return {'bundles': [{'id': b['bundleId'], 'name': b.get('name', ''), 'price_usd_per_month': b.get('price'),
-                 'ram_gb': b.get('ramSizeInGb')} for b in bundles if b.get('isActive', True)],
+                 'ram_gb': b.get('ramSizeInGb'), 'public_ipv4':b.get('publicIpv4AddressCount')}
+                 for b in bundles if b.get('isActive', True)],
                 'blueprints': [{'id': b['blueprintId'], 'name': b.get('name', ''), 'version': b.get('version', '')}
                   for b in blueprints if b.get('isActive', True) and b.get('platform') != 'WINDOWS' and 'windows' not in b['blueprintId'].lower()],
                 'zones': [z['zoneName'] for z in selected.get('availabilityZones', []) if z.get('state', 'available') == 'available']}

@@ -1,4 +1,4 @@
-from ipaddress import ip_network
+from ipaddress import IPv4Address, ip_network, summarize_address_range
 from typing import Literal, Annotated
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
@@ -38,6 +38,59 @@ class FirewallRule(Strict):
         return self
 
 
+class LightsailRule(Strict):
+    protocol: Literal['tcp', 'udp', 'all', 'icmp', 'icmpv6']
+    from_port: int = Field(ge=-1, le=65535)
+    to_port: int = Field(ge=-1, le=65535)
+    sources: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=60)
+    browser_access: bool = False
+
+    @model_validator(mode='after')
+    def validate_ports(self):
+        start, end = self.from_port, self.to_port
+        if self.protocol in ('icmp', 'icmpv6'):
+            if max(start, end) > 255 or (start == -1 and end != -1):
+                raise ValueError('ICMP type and code must be -1 or 0–255')
+        elif self.protocol == 'all' and (start, end) != (0,65535):
+            raise ValueError('Lightsail all-protocol rules require ports 0–65535')
+        elif start < 0 or end < start:
+            raise ValueError('Invalid Lightsail port range')
+        if self.browser_access and (self.protocol, start, end) not in (('tcp',22,22), ('tcp',3389,3389)):
+            raise ValueError('Lightsail browser access requires SSH or RDP')
+        return self
+
+
+class LightsailFirewall(Strict):
+    ipv4: list[LightsailRule] | None = Field(default=None, max_length=60)
+    ipv6: list[LightsailRule] | None = Field(default=None, max_length=60)
+
+    @model_validator(mode='after')
+    def normalize_sources(self):
+        for version, rules in ((4,self.ipv4), (6,self.ipv6)):
+            if rules is None:
+                continue
+            count = 0
+            for rule in rules:
+                if (rule.protocol == 'icmp' and version != 4) or (rule.protocol == 'icmpv6' and version != 6):
+                    raise ValueError('ICMP protocol does not match the address family')
+                if rule.browser_access and version != 4:
+                    raise ValueError('Configure the Lightsail browser access source under IPv4')
+                networks = set()
+                for source in rule.sources:
+                    if '-' in source and version == 4:
+                        first, last = (IPv4Address(part.strip()) for part in source.split('-', 1))
+                        networks.update(summarize_address_range(first, last))
+                    else:
+                        networks.add(ip_network(source.strip(), strict=False))
+                if any(net.version != version for net in networks):
+                    raise ValueError('Source address does not match the firewall IP family')
+                rule.sources = sorted(str(net) for net in networks)
+                count += max(1,len(rule.sources) + int(rule.browser_access))
+            if count > 60:
+                raise ValueError('Lightsail allows up to 60 sources per IP family')
+        return self
+
+
 class Launch(Strict):
     every_boot: str = Field(default='', max_length=40000)
     user_data: str = Field(default='', max_length=40000)
@@ -51,6 +104,7 @@ class Launch(Strict):
 
 class CreateOptions(Strict):
     open_firewall: bool = False
+    lightsail_firewall: LightsailFirewall | None = None
     inherit_user_data: bool = False
     blueprint_id: str = ''
     bundle_id: str = ''

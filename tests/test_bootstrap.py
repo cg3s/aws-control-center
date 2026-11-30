@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 from controlplane.models import Launch
-from controlplane.bootstrap import render
+from controlplane.bootstrap import lightsail_shell, render
 from passlib.hash import sha512_crypt
 
 
@@ -94,7 +94,7 @@ def test_password_template_applies_auth_policy_on_launch(control, monkeypatch):
     assert web.control_jobs.run_once()
     user_data = aws.create_instances.call_args.kwargs['userData']
     assert password not in user_data
-    assert user_data.startswith('#!/bin/bash\n')
+    assert user_data.startswith('#!/bin/sh\nset +x\n/bin/bash -s <<\'AWSCC_LIGHTSAIL_BASH\'')
     assert f'root_keys={shlex.quote(key)}' in user_data
     password_assignment = next(line for line in user_data.splitlines() if line.startswith('root_password_hash='))
     assert sha512_crypt.verify(password, shlex.split(password_assignment)[0].split('=', 1)[1])
@@ -154,6 +154,7 @@ systemctl() {
 '''
     if not password_applied:
         system_commands += "chpasswd() { cat >/dev/null; printf '!\\n' > root-hash; }\n"
+    system_commands += 'export -f chpasswd getent runuser sshd systemctl\n'
     result = subprocess.run([bash, '--noprofile', '--norc', '-s'], input=system_commands + script,
                             cwd=tmp_path, encoding='utf-8', capture_output=True, timeout=15)
     output = result.stdout + result.stderr
@@ -169,6 +170,21 @@ systemctl() {
         assert result.returncode != 0
         assert 'Root password hash was not applied' in result.stderr
         assert not (tmp_path / 'ssh-result').exists()
+
+
+@pytest.mark.parametrize('exit_code', [0, 17])
+def test_lightsail_launch_switches_to_bash_when_provider_prepends_posix_shell(exit_code):
+    dash = shutil.which('dash')
+    if not dash or not Path('/bin/bash').is_file():
+        pytest.skip('Dash and Bash are required to reproduce the Lightsail Debian launch')
+    provider_script = '#!/bin/sh\n: Lightsail provider setup\n'
+    body = ("#!/bin/bash\nset -Eeuo pipefail\n"
+            "[[ -n $BASH_VERSION ]] && printf 'Bash initialization\\n'\n"
+            f'exit {exit_code}\n')
+    simulated = provider_script + lightsail_shell(body)
+    result = subprocess.run([dash], input=simulated, text=True, capture_output=True, timeout=10)
+    assert result.returncode == exit_code
+    assert result.stdout == 'Bash initialization\n'
 
 
 def test_bootstrap_template_edit_updates_original_and_rejects_stale_writes(control):

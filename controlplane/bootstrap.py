@@ -139,6 +139,16 @@ printf 'AWSCC: SSH configuration applied\\n'
 '''
 
 
+def lightsail_shell(command):
+    # Lightsail can prepend its own /bin/sh script. An embedded shebang cannot
+    # switch that interpreter, so start Bash explicitly from portable shell code.
+    delimiter = 'AWSCC_LIGHTSAIL_BASH'
+    lines = set(command.splitlines())
+    while delimiter in lines:
+        delimiter += '_'
+    return "#!/bin/sh\nset +x\n/bin/bash -s <<'" + delimiter + "' || exit \"$?\"\n" + command + delimiter + '\n'
+
+
 def render(launch: Launch, service):
     keys = validate_launch(launch)
     lightsail = service == 'lightsail'
@@ -174,7 +184,7 @@ systemctl start --no-block awscc-boot.service
     command += "printf 'AWSCC: Initialization complete\\n'\n"
 
     if lightsail:
-        result = command
+        result = lightsail_shell(command)
     else:
         path = '/var/lib/cloud/awscc-init.sh'
         config = {'users': ['default'], 'disable_root': launch.root_login == 'disabled',

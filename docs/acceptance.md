@@ -25,6 +25,7 @@
 | EC2 Ubuntu 24.04 LTS x86_64 | `0802e6db-f839-4404-b726-42bc9aa88885` | 创建、重启、停机后开机分别获得 `377cc218…`、`fcfc2283…`、`a1ba0601…`。每次脚本退出码为 0，最终首次脚本计数为 1、开机脚本计数为 3。AWS 回查为 `terminated`，根盘已释放 |
 | EC2 Amazon Linux 2023 x86_64 | `39e51465-9fd3-437f-a839-b5f2b512cd8f` | 创建、重启、停机后开机分别获得 `614bed6d…`、`f9b3ba05…`、`a77f3969…`。每次脚本退出码为 0，最终首次脚本计数为 1、开机脚本计数为 3。AWS 回查为 `terminated`，根盘已释放 |
 | Lightsail Amazon Linux 2023 | `60b8c3d1-a95f-4e43-ab65-09df3bd84f1a` | 创建达到 `running`。使用 AWS 临时 ECDSA SSH 证书并比对 AWS 主机指纹，确认 cloud-init 完成、首次脚本记录 `6cc6ee5c…` 与当前 boot ID 一致、`PermitRootLogin no` 生效。删除任务成功，独立 `GetInstance` 回查返回 `NotFoundException` |
+| Lightsail Debian 13 | `fa50a21c-6278-4d43-b0ae-767b8a6d3adf` | 在东京区域验证 Lightsail 外层 `/bin/sh` 能启动 Bash 初始化。cloud-init 和自定义首次脚本均成功。分别使用密码和 Ed25519 私钥从独立 SSH 会话登录 root，均返回 UID 0。删除后独立 AWS 回查返回 `NotFoundException` |
 | EC2 Ubuntu 24.04 LTS root SSH | `c73c9c5e-0252-441d-acc4-0e736da47f10` | 经 SSM 发起多次独立的机内 SSH 连接。允许密码时有效密码和公钥均成功。仅公钥时公钥成功且同一密码被拒绝。禁用 root SSH 后两种登录均被拒绝。实例已终止、根盘已释放 |
 | EC2 Ubuntu 24.04 LTS 系统防火墙 | `490f0010-8779-4020-8cae-7d0605796706` | 通过 SSM 读取五项状态。ufw 未启动，firewalld 检查工具未安装，nftables、iptables 和 ip6tables 本次未发现规则或规则表。实例已终止，根盘和仅出站的专用安全组已清除 |
 | EC2 Ubuntu 24.04 LTS 专用安全组 | `a01632ac-7157-40ce-b650-921b0c9f819c` | 创建预览显示本次演练的组名。实际创建的组有运行标签、无入站规则，SSM 脚本核验成功。终止预览包含专用组 ID 和待核对的卷。终止后清理成功，AWS 独立回查确认专用组与根盘均不存在，原共享组仍在 |

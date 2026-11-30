@@ -30,9 +30,13 @@ type PreviewItem = {
   before?: {public?: string};
   estimate_usd_month?: number;
   ssh_policy?: {root_login: 'disabled' | 'key' | 'password'; password_auth: boolean; root_password_set: boolean};
+  open_cidrs?: string[];
+  template_userdata?: string;
+  launch_summary?: Record<string,unknown>;
+  quota_check?: {name:string;remaining:number|null;unit:string;checked_at:string};
   firewall_rules?: {protocol: string; from_port: number; to_port: number; cidr: string}[];
 };
-type Preview = {preview_id: string; confirmation: string; items: PreviewItem[]; note: string};
+export type Preview = {preview_id: string; confirmation: string; items: PreviewItem[]; note: string};
 const rootLoginLabels = {disabled: '禁止', key: '仅密钥', password: '允许密码'};
 export function useTaskSubmission(done: () => void) {
   const [pending, setPending] = useState<{request: {request_key: string; items: JobItem[]}; preview: Preview}>(), [busy, setBusy] = useState(false), [confirm, setConfirm] = useState('');
@@ -64,11 +68,15 @@ export function useTaskSubmission(done: () => void) {
       {title: '实例', render: (_, x) => x.target.instance},
       ...(rotatingIp ? [{title: '原公网 IPv4', render: (_: unknown, x: PreviewItem) => x.before?.public ?? '—'}] :
         [{title: '月费估算 USD', render: (_: unknown, x: PreviewItem) => x.estimate_usd_month ?? '未估算'}]),
+      ...(pending?.preview.items.some(item => item.open_cidrs?.length) ? [{title:'全协议入站与出站',render:(_:unknown,x:PreviewItem) => x.open_cidrs?.join('、')}] : []),
+      ...(pending?.preview.items.some(item => item.template_userdata) ? [{title:'模板 UserData',dataIndex:'template_userdata'}] : []),
       ...(pending?.preview.items.some(item => item.ssh_policy) ? [{title: 'root SSH', render: (_: unknown, {ssh_policy}: PreviewItem) => ssh_policy
         ? `${rootLoginLabels[ssh_policy.root_login]} · SSH 密码认证${ssh_policy.password_auth ? '启用' : '关闭'}` : '—'}] : []),
     ]} expandable={{
-      rowExpandable: x => !!(x.before || x.firewall_rules?.length),
+      rowExpandable: x => !!(x.before || x.firewall_rules?.length || x.quota_check || x.launch_summary),
       expandedRowRender: x => <>
+        {x.launch_summary && <pre className="detail">{JSON.stringify(x.launch_summary,null,2)}</pre>}
+        {x.quota_check && <div>{x.quota_check.name} · 剩余 {x.quota_check.remaining ?? '未知'} {x.quota_check.unit} · {x.quota_check.checked_at}</div>}
         {x.before != null && <pre className="detail">{JSON.stringify(x.before, null, 2)}</pre>}
         {x.firewall_rules?.map((rule, index) => <div key={index}>
           {rule.protocol.toUpperCase()} {rule.from_port}{rule.to_port !== rule.from_port ? `–${rule.to_port}` : ''} · {rule.cidr}
@@ -80,6 +88,9 @@ export function useTaskSubmission(done: () => void) {
     {!rotatingIp && <Typography.Paragraph>{pending?.preview.note}</Typography.Paragraph>}
     {!rotatingIp && <Space direction="vertical"><Typography.Text>输入 {pending?.preview.confirmation} 确认以上固定目标清单</Typography.Text><Input value={confirm} onChange={e => setConfirm(e.target.value)}/></Space>}
   </Modal>;
-  return {submit, modal, busy};
+  const review = (request:{request_key:string;items:JobItem[]},preview:Preview) => {
+    setPending({request,preview}); setConfirm('');
+  };
+  return {submit, review, modal, busy};
 }
 export function Refresh({onClick}: {onClick: () => void}) {return <Button onClick={onClick}>刷新</Button>;}

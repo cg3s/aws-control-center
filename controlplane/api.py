@@ -24,6 +24,47 @@ def register(web):
     web.control_jobs = jobs
     configs_service = Configurations(web, jobs)
     router = APIRouter(prefix='/api', dependencies=[Depends(web.auth)])
+    from . import billing, telegram, live_runs, keys
+    billing.register(router, web)
+    telegram.register(router, web)
+    live_runs.register(router, web)
+    keys.register(router,web)
+
+    @router.get('/ec2/interfaces')
+    def instance_interfaces(profile: str, region: str, instance: str):
+        from .firewall import interfaces
+        if profile not in resources.enabled_profiles(web):
+            raise HTTPException(400,'请选择已启用的账户')
+        web.check_region(region)
+        return {'items':interfaces(web.client(profile,'ec2',region),instance)}
+
+    @router.get('/boot-records')
+    def boot_history(profile: str, region: str, instance: str):
+        if profile not in resources.enabled_profiles(web):
+            raise HTTPException(400,'账户未启用')
+        web.check_region(region)
+        account, partition = resources.identity(web,profile)
+        key = '/'.join((partition,account,region,'ec2',instance))
+        with web.db() as c:
+            items = c.execute("""SELECT *, 'initial' AS attempt FROM boot_records WHERE resource=?
+                                 UNION ALL SELECT * FROM boot_attempts WHERE resource=?
+                                 ORDER BY started_at DESC LIMIT 100""",(key,key)).fetchall()
+        return {'items':[dict(r) for r in items]}
+
+    @router.get('/account-health')
+    def account_health(profile: str):
+        from .quotas import snapshot
+        return snapshot(web, profile)
+
+    @router.post('/account-health/refresh')
+    def refresh_account_health(profile: str, region: str = '', service: str = Query('', max_length=64, pattern='^[a-z0-9-]*$')):
+        from .quotas import refresh
+        return refresh(web, profile, region, service)
+
+    @router.post('/live-test/diagnostics')
+    def live_diagnostic(profile: str, region: str, probe: str):
+        from .diagnostics import diagnose
+        return diagnose(web, profile, region, probe)
 
 
     @router.get('/account-settings')
@@ -38,6 +79,8 @@ def register(web):
     def save_account_settings(data: AccountSetting, request: Request):
         web.valid_profile(data.profile)
         with web.db() as c:
+            if not data.enabled and web.pending_live_runs(c,data.profile):
+                raise HTTPException(409,'请先清理并复查真实联调资源')
             c.execute('INSERT OR REPLACE INTO v2_account_settings VALUES(?,?,?)', (data.profile, data.group_name, int(data.enabled)))
             if not data.enabled:
                 c.execute("DELETE FROM app_settings WHERE name='active_profile' AND value=?", (data.profile,))
@@ -237,10 +280,18 @@ def register(web):
                 WHERE ?='' OR json_extract(target,'$.profile') IN (SELECT value FROM json_each(?)) GROUP BY status''',
                 (profiles, json.dumps(profiles.split(','))))}
             paused = c.execute("SELECT value FROM app_settings WHERE name='automation_paused'").fetchone()
+            selected = [p for p in profiles.split(',') if p]
+            scope = ' WHERE profile IN (SELECT value FROM json_each(?))' if selected else ''
+            params = (json.dumps(selected),) if selected else ()
+            activity = {name:c.execute('SELECT MAX(updated_at) FROM '+table+scope,params).fetchone()[0]
+                        for name,table in [('quotas','quota_scans'),('billing','billing_reports')]}
+            activity['telegram'] = c.execute("""SELECT MAX(f.updated_at) FROM delivery_feedback f
+                JOIN v2_deliveries d ON d.id=f.id WHERE d.delivered=1""").fetchone()[0]
         if profiles:
             for worker in workers:
                 worker['detail'] = ''
-        return {'workers': workers, 'task_counts': counts, 'automation_paused': bool(paused and paused[0] == 'true')}
+        return {'workers': workers, 'task_counts': counts, 'automation_paused': bool(paused and paused[0] == 'true'),
+                'last_success':activity}
 
     @router.get('/dashboard/summary')
     def dashboard(profiles: str = '', region: str = 'all', service: str = 'all'):

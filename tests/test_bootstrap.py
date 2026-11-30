@@ -52,6 +52,19 @@ def test_ec2_userdata_size_is_checked_after_encoding():
     assert render(Launch(user_data='x'*20000), 'lightsail')
 
 
+def test_recurring_script_installed_after_first_initialization():
+    launch = Launch(user_data='echo first', every_boot='echo recurring\r\n')
+    config = json.loads(render(launch, 'ec2').split('\n',1)[1])
+    files = {entry['path']: entry['content'] for entry in config['write_files']}
+    assert files['/var/lib/awscc/every-boot.sh'] == 'echo recurring\n'
+    init = files['/var/lib/cloud/awscc-init.sh']
+    assert init.index('bash /var/lib/awscc/launch.sh') < init.index('touch /var/lib/awscc/ready')
+    assert 'systemctl start --no-block awscc-boot.service' in init
+    assert 'WantedBy=multi-user.target' in files['/etc/systemd/system/awscc-boot.service']
+    with pytest.raises(HTTPException): render(Launch(every_boot='if true; then'), 'ec2')
+    with pytest.raises(HTTPException): render(launch, 'lightsail')
+
+
 def test_password_template_applies_auth_policy_on_launch(control, monkeypatch):
     from botocore.exceptions import ClientError
     from controlplane import resources

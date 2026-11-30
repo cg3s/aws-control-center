@@ -67,6 +67,46 @@ def ec2_group(read_api, write_api, vpc_id, rules):
         return group_id
 
 
+def open_group(read_api, write_api, vpc_id, cidrs):
+    """One owned group per VPC and address-family combination."""
+    owned = 'all-dualstack' if '::/0' in cidrs else 'all-ipv4'
+    name = 'awscc-firewall-' + owned
+    filters = [{'Name': 'vpc-id', 'Values': [vpc_id]}, {'Name': 'group-name', 'Values': [name]}]
+    with _group_lock:
+        groups = read_api.describe_security_groups(Filters=filters)['SecurityGroups']
+        if groups:
+            group = groups[0]
+            if {'Key': 'awscc-firewall', 'Value': owned} not in group.get('Tags', []):
+                raise HTTPException(409, '同名安全组归属无法核实')
+            group_id = group['GroupId']
+        else:
+            group_id = write_api.create_security_group(VpcId=vpc_id, GroupName=name, Description='AWSCC all traffic',
+                TagSpecifications=[{'ResourceType': 'security-group', 'Tags': [{'Key': 'awscc-firewall', 'Value': owned}]}])['GroupId']
+
+        def missing(group, field):
+            present = set()
+            for perm in group.get(field, []):
+                if perm['IpProtocol'] == '-1':
+                    present.update(r['CidrIp'] for r in perm.get('IpRanges', []))
+                    present.update(r['CidrIpv6'] for r in perm.get('Ipv6Ranges', []))
+            return set(cidrs) - present
+
+        group = read_api.describe_security_groups(GroupIds=[group_id])['SecurityGroups'][0]
+        for field, authorize in [('IpPermissions', write_api.authorize_security_group_ingress),
+                                 ('IpPermissionsEgress', write_api.authorize_security_group_egress)]:
+            for cidr in sorted(missing(group, field)):
+                address = {'Ipv6Ranges': [{'CidrIpv6': cidr}]} if ':' in cidr else {'IpRanges': [{'CidrIp': cidr}]}
+                try:
+                    authorize(GroupId=group_id, IpPermissions=[{'IpProtocol': '-1', **address}])
+                except ClientError as exc:
+                    if exc.response['Error']['Code'] != 'InvalidPermission.Duplicate':
+                        raise
+        final = read_api.describe_security_groups(GroupIds=[group_id])['SecurityGroups'][0]
+        if any(missing(final, field) for field in ('IpPermissions', 'IpPermissionsEgress')):
+            raise HTTPException(409, '双向放通规则尚未核实，请重新预览')
+        return group_id
+
+
 def lightsail_state(read_api, write_api, name, rules, result):
     requested = lightsail_ports(rules)
 
@@ -101,3 +141,23 @@ def lightsail_state(read_api, write_api, name, rules, result):
         result['firewall_operation_id'] = operation['id']
         result['firewall_status'] = 'submitted'
     return 'verifying' if result.get('firewall_status') != 'failed' else 'failed'
+
+
+def interfaces(api, instance):
+    data = api.describe_network_interfaces(Filters=[{'Name':'attachment.instance-id','Values':[instance]}])
+    return [{'id':n['NetworkInterfaceId'], 'vpc':n['VpcId'], 'groups':sorted(g['GroupId'] for g in n['Groups']),
+             'cidrs':['0.0.0.0/0'] + (['::/0'] if n.get('Ipv6Addresses') else [])}
+            for n in data['NetworkInterfaces'] if n.get('Attachment',{}).get('InstanceId')==instance]
+
+
+def interface_state(api, instance, interface):
+    net = next((n for n in interfaces(api,instance) if n['id']==interface),None)
+    if net is None:
+        raise HTTPException(409,'目标网卡未连接到此实例')
+    return net
+
+
+def validate_groups(api, groups, vpc):
+    found = api.describe_security_groups(GroupIds=groups)['SecurityGroups']
+    if {g['GroupId'] for g in found if g['VpcId']==vpc} != set(groups):
+        raise HTTPException(409,'目标安全组与网卡 VPC 不一致')

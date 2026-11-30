@@ -4,7 +4,7 @@ import {post, api, qs, Configuration, Resource} from './api';
 import {attempt, ErrorBox, useRemote} from './shared';
 import {FirewallFields} from './FirewallFields';
 
-const bootstrapKeys = ['username', 'ssh_public_key', 'root_login', 'password_auth', 'user_data', 'firewall_rules'];
+const bootstrapKeys = ['username', 'ssh_public_key', 'root_login', 'password_auth', 'every_boot', 'user_data', 'firewall_rules'];
 const bootstrapDefaults = {root_login: 'disabled', password_auth: false, firewall_rules: []};
 
 function configurationPayload(values: Record<string, unknown>, keys: string[]) {
@@ -22,6 +22,7 @@ function BootstrapFields() {
         options={[{value: 'disabled', label: '禁止'}, {value: 'key', label: '仅密钥'}, {value: 'password', label: '允许密码（创建时填写）'}]}/>
     </Form.Item>
     <Form.Item name="password_auth" valuePropName="checked"><Checkbox>SSH 密码认证</Checkbox></Form.Item>
+    <Form.Item name="every_boot" label="EC2 每次开机 Bash 脚本（含首次）"><Input.TextArea rows={6}/></Form.Item>
     <Form.Item name="user_data" label="首次启动 Bash 脚本"><Input.TextArea rows={8}/></Form.Item>
     <FirewallFields name="firewall_rules"/>
   </>;

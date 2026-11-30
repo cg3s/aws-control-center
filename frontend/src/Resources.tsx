@@ -1,3 +1,4 @@
+import {InstanceAccess} from './InstanceAccess';
 import {useEffect, useState} from 'react';
 import {Alert, Button, Card, Descriptions, Drawer, Form, Input, Select, Space, Spin, Table, Tag, message} from 'antd';
 import {post, qs, Filters, Resource, Target, gib} from './api';
@@ -22,6 +23,8 @@ export function TrafficView({target, epoch = 0}: {target: Target; epoch?: number
 export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: number; refresh: () => void}) {
   const [search, setSearch] = useState(''), [selected, setSelected] = useState<React.Key[]>([]);
   const [trafficResource, setTrafficResource] = useState<Resource>();
+  const [bootTarget,setBootTarget] = useState<Resource>();
+  const history = useRemote<{items:{boot_id:string;version:string;attempt:string;started_at:string;ended_at:string;status:string;exit_code:number}[]}>(bootTarget ? '/boot-records?'+qs({profile:bootTarget.profile,region:bootTarget.region,instance:bootTarget.id}) : null,epoch);
   const [trafficOpen, setTrafficOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [scriptId, setScriptId] = useState(''), [connectionId, setConnectionId] = useState(''), [parameters,setParameters] = useState('');
@@ -36,6 +39,8 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
   };
   const target = (x: Resource): Target => ({profile: x.profile, region: x.region, service: x.service, instance: x.id, account_id: x.account_id, partition: x.partition, generation: x.generation});
   const chosen = () => (data?.items ?? []).filter(x => selected.includes(x.resource_key));
+  const allowed = (kind:string, x:Resource) => kind==='start' ? x.state==='stopped' :
+    kind==='stop'||kind==='reboot' ? x.state==='running' : !['terminated','shutting-down','deleted'].includes(x.state);
   const run = (kind: string, rows = chosen()) => void attempt(async()=>{await jobs.submit(rows.map(x => ({kind, target: target(x), script_id: scriptId, connection_id: connectionId,parameters:kind==='script'&&parameters?JSON.parse(parameters):{}})));});
   const refreshInventory = () => void attempt(async () => {
     setRefreshing(true);
@@ -47,7 +52,7 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
     }
   });
   return <><Card title="实例管理" extra={<Button loading={refreshing} onClick={refreshInventory}>刷新 AWS 清单</Button>}>
-    <Space wrap className="filters"><Input.Search placeholder="搜索名称、IP 或标签" onSearch={setSearch} allowClear/>{['start', 'stop', 'reboot', 'delete'].map((kind, i) => <Button key={kind} danger={kind === 'delete'} disabled={!selected.length} loading={jobs.busy} onClick={() => run(kind)}>{['批量启动', '批量停止', '批量重启', '批量删除'][i]}</Button>)}
+    <Space wrap className="filters"><Input.Search placeholder="搜索名称、IP 或标签" onSearch={setSearch} allowClear/>{['start', 'stop', 'reboot', 'delete'].map((kind, i) => <Button key={kind} danger={kind === 'delete'} disabled={!chosen().length || chosen().some(x=>!allowed(kind,x))} loading={jobs.busy} onClick={() => run(kind)}>{['批量启动', '批量停止', '批量重启', '批量删除'][i]}</Button>)}
       <Button disabled={!selected.length} loading={jobs.busy} onClick={() => run('rotate_ip')}>批量更换公网 IP</Button>
     </Space>
     <ErrorBox error={error}/>{!!data?.errors.length && <Alert type="warning" message="部分账户或区域查询失败" description={JSON.stringify(data.errors)}/>}
@@ -55,7 +60,7 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
       rowSelection={{selectedRowKeys: selected, onChange: keys => {if (keys.length <= 100) setSelected(keys); else message.warning('每批最多 100 台');}}} columns={[
         {title: '账户', dataIndex: 'profile'}, {title: '区域', dataIndex: 'region'}, {title: '服务', dataIndex: 'service'}, {title: '实例', dataIndex: 'name'},
         {title: '状态', dataIndex: 'state', render: v => <Tag>{v}</Tag>}, {title: 'IP', dataIndex: 'ip'}, {title: '规格', dataIndex: 'type'},
-        {title: '操作', render: (_, x) => <Space wrap><Button size="small" onClick={() => openTraffic(x)}>流量</Button><Button size="small" onClick={() => run('stop', [x])}>停止</Button><Button size="small" danger onClick={() => run('delete', [x])}>删除</Button></Space>},
+        {title: '操作', render: (_, x) => <Space wrap><Button size="small" onClick={() => openTraffic(x)}>流量</Button>{x.service==='ec2' && <Button size="small" onClick={()=>setBootTarget(x)}>网络、密钥与开机记录</Button>}{['start','stop','reboot','delete'].map((k,i)=><Button key={k} size="small" danger={k==='delete'} disabled={!allowed(k,x)} onClick={()=>run(k,[x])}>{['启动','停止','重启','删除'][i]}</Button>)}</Space>},
       ]}/><div className="muted">清单更新时间：{JSON.stringify(data?.updated_at ?? {})}</div>
     <Form layout="inline" className="section"><Form.Item label="SSH 连接"><Select style={{width: 220}} value={connectionId} onChange={setConnectionId} options={[{value:'',label:'按实例绑定自动选择'},...(connections.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))??[])]}/></Form.Item><Form.Item label="脚本"><Select style={{width: 200}} value={scriptId || undefined} onChange={setScriptId} options={scripts.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))}/></Form.Item><Form.Item label="参数 JSON"><Input value={parameters} onChange={e=>setParameters(e.target.value)} placeholder={'{"APP_PORT":"8080"}'}/></Form.Item><Button disabled={!selected.length || !scriptId} onClick={() => run('script')}>对选中实例执行脚本</Button><Button disabled={!selected.length} onClick={() => run('bootstrap_verify')}>核验初始化</Button></Form>
   </Card>
@@ -69,6 +74,14 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
     >
       {trafficResource && <TrafficView key={trafficResource.resource_key} target={target(trafficResource)} epoch={epoch}/>}
     </Drawer>
+    <Drawer title={bootTarget?.id+' · 开机记录'} open={!!bootTarget} onClose={()=>setBootTarget(undefined)} width="min(760px, 100vw)">
+      {bootTarget && <InstanceAccess key={bootTarget.resource_key} target={target(bootTarget)} submit={jobs.submit} connection={connectionId}/>}
+      {bootTarget && history.data?.items[0] && ['failed','timeout'].includes(history.data.items[0].status) &&
+        <Button onClick={()=>run('boot_retry',[bootTarget])}>预览重试本次启动脚本</Button>}
+      <ErrorBox error={history.error}/><Table rowKey={x=>x.boot_id+'/'+x.version+'/'+x.attempt} dataSource={history.data?.items} columns={[
+        {title:'Boot ID',dataIndex:'boot_id'},{title:'尝试编号',dataIndex:'attempt'},{title:'开始时间',dataIndex:'started_at'}, {title:'结束时间',dataIndex:'ended_at'},
+        {title:'状态',dataIndex:'status'},{title:'退出码',dataIndex:'exit_code'},
+      ]}/></Drawer>
     {jobs.modal}
   </>;
 }

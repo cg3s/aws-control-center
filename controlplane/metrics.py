@@ -302,7 +302,10 @@ def run_once(web, jobs, sender):
     for row in deliveries:
         delivered = sender(row['message'])
         with web.db() as c:
+            delay = max(getattr(delivered,'retry_after',0), min(3600,60*2**row['attempts']))
+            c.execute('INSERT OR REPLACE INTO delivery_feedback VALUES(?,?,?)',
+                      (row['id'],getattr(delivered,'error',''),stamp()))
             c.execute('UPDATE v2_deliveries SET delivered=?,attempts=attempts+1,next_at=? WHERE id=?',
-                      (int(delivered), time.time()+min(3600, 60*2**row['attempts']), row['id']))
+                      (int(bool(delivered)), time.time()+delay, row['id']))
     heartbeat(web, 'monitor', json.dumps({'targets': len(targets), 'errors': errors})[:10000])
     return len(targets)

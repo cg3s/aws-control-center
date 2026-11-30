@@ -2,7 +2,7 @@ export let csrf = '';
 export function setCsrf(value: string) { csrf = value; }
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch('/api' + path, {...init, credentials: 'same-origin', headers: {
-    'Content-Type': 'application/json', 'X-AWSCC-CSRF': csrf, ...init.headers,
+    ...(init.body instanceof FormData ? {} : {'Content-Type': 'application/json'}), 'X-AWSCC-CSRF': csrf, ...init.headers,
   }});
   const result = await response.json().catch(() => ({detail: '服务器返回格式无效'}));
   if (response.status === 401 && path !== '/login') window.dispatchEvent(new Event('session-expired'));
@@ -15,7 +15,8 @@ export type Target = {profile: string; region: string; service: string; instance
 export type Resource = Target & {id: string; name: string; state: string; ip: string; type: string; resource_key: string};
 export type Filters = {profile: string; region: string; service: string};
 export const gib = (n: number) => (n / 1024 ** 3).toFixed(3) + ' GiB';
-export type JobItem = {kind: string; target: Target; options?: object; script_id?: string; connection_id?: string; parameters?: Record<string,string>};
+export type JobItem = {kind: string; target: Target; options?: object; script_id?: string; connection_id?: string;
+  interface_id?:string;public_key?:string;remove_key?:boolean;parameters?: Record<string,string>};
 export type TaskItem = {id: string; kind: string; target: Target; status: string; result: Record<string, unknown>; error: string; updated_at: string};
 export type Task = {id: string; status: string; actor: string; created_at: string; items: TaskItem[]};
 export type Configuration = {id: string; kind: string; name: string; version: number; payload: Record<string, unknown>};

@@ -1,3 +1,6 @@
+import {TransferCosts} from './TransferCosts';
+import {KeyBinding} from './KeyBinding';
+import {AccountHealth} from './AccountHealth';
 import {useState} from 'react';
 import {Alert, Button, Card, Form, Input, Modal, Select, Space, Statistic, Table, Checkbox, message} from 'antd';
 import {api, post, qs, Filters} from './api';
@@ -5,7 +8,7 @@ import {attempt, ErrorBox, useRemote} from './shared';
 
 export function Cost({profile, epoch}: {profile: string; epoch: number}) {
   const result = useRemote<{month: string; total: number; errors?: unknown[]; accounts?: {profile:string;total:number}[]; items: {name: string; amount: number}[]}>('/cost?'+qs({profile}), epoch);
-  return <Card title="当月成本分析"><Alert type="info" message="Cost Explorer UnblendedCost，可能延迟，缓存 5 分钟；费用按当前账户查询。"/><ErrorBox error={result.error}/>{!!result.data?.errors?.length&&<Alert type="warning" message="部分账户费用读取失败" description={JSON.stringify(result.data.errors)}/>}<Statistic title={result.data?.month ?? '当月 USD'} value={result.data?.total ?? '—'} precision={2}/><Table rowKey="name" loading={result.loading} dataSource={result.data?.items} columns={[{title:'AWS 服务',dataIndex:'name'}, {title:'费用 USD',dataIndex:'amount',render:v => Number(v).toFixed(4)}]}/>{result.data?.accounts&&<Table rowKey="profile" dataSource={result.data.accounts} columns={[{title:'账户',dataIndex:'profile'},{title:'费用 USD',dataIndex:'total'}]}/>}</Card>;
+  return <><Card title="当月成本分析"><Alert type="info" message="Cost Explorer UnblendedCost，可能延迟，缓存 5 分钟；费用按当前账户查询。"/><ErrorBox error={result.error}/>{!!result.data?.errors?.length&&<Alert type="warning" message="部分账户费用读取失败" description={JSON.stringify(result.data.errors)}/>}<Statistic title={result.data?.month ?? '当月 USD'} value={result.data?.total ?? '—'} precision={2}/><Table rowKey="name" loading={result.loading} dataSource={result.data?.items} columns={[{title:'AWS 服务',dataIndex:'name'}, {title:'费用 USD',dataIndex:'amount',render:v => Number(v).toFixed(4)}]}/>{result.data?.accounts&&<Table rowKey="profile" dataSource={result.data.accounts} columns={[{title:'账户',dataIndex:'profile'},{title:'费用 USD',dataIndex:'total'}]}/>}</Card><TransferCosts profile={profile} epoch={epoch}/></>;
 }
 type Setting = {profile:string;group_name:string;enabled:boolean;account_id?:string;errors?:string};
 function AccountSettings({active, epoch, refresh}: {active: string | null; epoch: number; refresh: () => Promise<void>}) {
@@ -43,21 +46,28 @@ function AccountSettings({active, epoch, refresh}: {active: string | null; epoch
     ]}/>
   </Card>;
 }
-type Key = {alias: string; aws_account_id: string; access_key_tail: string};
+type Key = {alias: string; aws_account_id: string; access_key_tail: string; arn:string; created_at:string; verified_at?:string};
 type Role = {alias: string; source_profile: string; role_arn: string};
-export function Accounts({profiles, epoch, refresh, active}: {
+export function Accounts({profiles, regions, epoch, refresh, active}: {
+  regions: string[];
   profiles: string[];
   epoch: number;
   refresh: () => Promise<void>;
   active: string | null;
 }) {
   const keys = useRemote<{items: Key[]}>('/key-accounts', epoch), roles = useRemote<{items: Role[]}>('/accounts', epoch);
-  const [keyForm] = Form.useForm(), [roleForm] = Form.useForm();
+  const [rotate, setRotate] = useState<string>();
+  const [roleForm] = Form.useForm();
   const remove = (path: string) => Modal.confirm({title:'移除管理凭据？不会删除 AWS 账户或 IAM Key/Role。', onOk: () => attempt(async () => {await api(path,{method:'DELETE'}); await refresh();})});
   return <><AccountSettings active={active} epoch={epoch} refresh={refresh}/><Card title="AWS Access Key 账户" className="section"><ErrorBox error={keys.error}/><Table rowKey="alias" dataSource={keys.data?.items} columns={[
     {title:'别名',dataIndex:'alias'}, {title:'AWS Account ID',dataIndex:'aws_account_id'}, {title:'Access Key',dataIndex:'access_key_tail',render:v => '••••'+v},
-    {title:'操作',render:(_,x) => <Space><Button onClick={() => void attempt(async () => {const r=await post<{aws_account_id:string}>('/key-accounts/'+x.alias+'/verify'); message.success('STS 验证通过：'+r.aws_account_id);})}>验证</Button><Button danger onClick={() => remove('/key-accounts/'+x.alias)}>移除</Button></Space>},
-  ]}/><Form form={keyForm} layout="vertical" onFinish={v => void attempt(async () => {await post('/key-accounts',v); keyForm.resetFields(); await refresh();})}><Form.Item name="alias" label="别名" rules={[{required:true}]}><Input/></Form.Item><Form.Item name="access_key_id" label="Access Key ID" rules={[{required:true}]}><Input autoComplete="off"/></Form.Item><Form.Item name="secret_access_key" label="Secret Access Key" rules={[{required:true}]}><Input.Password autoComplete="new-password"/></Form.Item><Button type="primary" htmlType="submit">验证并加密保存</Button></Form></Card>
+    {title:'ARN',dataIndex:'arn'}, {title:'绑定时间',dataIndex:'created_at'}, {title:'最近验证',dataIndex:'verified_at'},
+    {title:'操作',render:(_,x) => <Space><Button onClick={() => setRotate(x.alias)}>轮换密钥</Button><Button onClick={() => void attempt(async () => {const r=await post<{aws_account_id:string}>('/key-accounts/'+x.alias+'/verify'); message.success('STS 验证通过：'+r.aws_account_id); await refresh();})}>验证</Button><Button danger onClick={() => remove('/key-accounts/'+x.alias)}>移除</Button></Space>},
+  ]} /><KeyBinding onSaved={refresh}/></Card>
+    {active && <AccountHealth key={active} profile={active} regions={regions} epoch={epoch} refresh={refresh}/>}
+    <Modal title="轮换 AWS 密钥" open={!!rotate} onCancel={() => setRotate(undefined)} footer={null} destroyOnHidden>
+      {rotate && <KeyBinding key={rotate} alias={rotate} onSaved={async () => {setRotate(undefined); await refresh();}}/>}
+    </Modal>
     <Card title="AssumeRole 账户" className="section"><ErrorBox error={roles.error}/><Table rowKey="alias" dataSource={roles.data?.items} columns={[{title:'别名',dataIndex:'alias'}, {title:'来源',dataIndex:'source_profile'}, {title:'Role ARN',dataIndex:'role_arn'}, {title:'操作',render:(_,x) => <Button danger onClick={() => remove('/accounts/'+x.alias)}>移除</Button>}]}/><Form form={roleForm} layout="vertical" onFinish={v => void attempt(async () => {await post('/accounts',v); roleForm.resetFields(); await refresh();})}><Form.Item name="alias" label="别名" rules={[{required:true}]}><Input/></Form.Item><Form.Item name="source_profile" label="来源 Profile / Access Key 账户" rules={[{required:true}]}><Select options={profiles.filter(p => !roles.data?.items.some(r => r.alias===p)).map(value => ({value,label:value}))}/></Form.Item><Form.Item name="role_arn" label="IAM Role ARN" rules={[{required:true}]}><Input/></Form.Item><Form.Item name="external_id" label="External ID"><Input.Password/></Form.Item><Button type="primary" htmlType="submit">保存角色</Button></Form></Card></>;
 }
 

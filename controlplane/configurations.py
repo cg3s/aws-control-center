@@ -24,7 +24,7 @@ def bootstrap_payload(fields):
     if launch.root_password:
         raise HTTPException(400, 'Saved templates cannot contain root passwords; set them per creation')
     validate_launch(launch, template=True)
-    return launch.model_dump()
+    return launch.model_dump(exclude={'every_boot'} if not launch.every_boot else set())
 
 
 class Configurations:

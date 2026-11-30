@@ -1,5 +1,7 @@
 import base64
 import json
+import os
+import subprocess
 import shlex
 from pathlib import Path
 from fastapi import HTTPException
@@ -8,9 +10,46 @@ from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 from .models import Launch
 
 USER_SETUP = Path(__file__).with_name('bootstrap_users.sh').read_text(encoding='utf-8')
+BOOT_RUNNER = Path(__file__).with_name('boot-runner.sh').read_text(encoding='utf-8')
+VERIFY_BOOT = Path(__file__).with_name('boot-verify.sh').read_text(encoding='utf-8')
+BOOT_UNIT = """[Unit]
+Description=Run AWS Control Center startup script
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/awscc/ready
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /var/lib/awscc/boot-runner.sh
+TimeoutStartSec=650
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def check_bash(body):
+    if not body:
+        return
+    bash = 'bash'
+    if os.name == 'nt':
+        git_bash = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Git/bin/bash.exe'
+        if git_bash.exists():
+            bash = str(git_bash)
+    try:
+        result = subprocess.run([bash, '--noprofile', '--norc', '-n'], input=body.encode(),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                                env={'PATH': os.environ.get('PATH', ''), 'SystemRoot': os.environ.get('SystemRoot', '')})
+    except (OSError, subprocess.TimeoutExpired):
+        raise HTTPException(503, 'Bash 语法检查不可用') from None
+    if result.returncode:
+        raise HTTPException(400, '启动脚本未通过 Bash 语法检查')
 
 
 def validate_launch(launch: Launch, *, template=False):
+    for script in (launch.every_boot, launch.user_data):
+        check_bash(script.replace('\r\n', '\n'))
     if launch.username == 'root':
         raise HTTPException(400, 'Use the root login settings instead of adding root as an ordinary user')
     keys = [k.strip() for k in launch.ssh_public_key.splitlines() if k.strip()]
@@ -103,6 +142,8 @@ printf 'AWSCC: SSH configuration applied\\n'
 def render(launch: Launch, service):
     keys = validate_launch(launch)
     lightsail = service == 'lightsail'
+    if lightsail and launch.every_boot:
+        raise HTTPException(400, '每次开机脚本需要 EC2 Linux systemd 镜像')
     variables = {
         'root_password_hash': sha512_crypt.using(rounds=100000).hash(launch.root_password) if launch.root_password else '',
         'root_keys': '\n'.join(keys) if launch.root_login != 'disabled' else '',
@@ -123,6 +164,13 @@ trap 'printf "AWSCC: Initialization failed at line %s\\n" "$LINENO" >&2' ERR
         command += ('install -d -m 0700 /var/lib/awscc\nprintf %s ' + shlex.quote(data) +
                     ' | base64 -d > /var/lib/awscc/launch.sh\nchmod 700 /var/lib/awscc/launch.sh\nbash /var/lib/awscc/launch.sh\n')
         command += 'verify_root_password\ncheck_ssh_policy "$config"\n'
+    if launch.every_boot:
+        command += """chmod 0700 /var/lib/awscc
+systemctl daemon-reload
+systemctl enable awscc-boot.service
+touch /var/lib/awscc/ready
+systemctl start --no-block awscc-boot.service
+"""
     command += "printf 'AWSCC: Initialization complete\\n'\n"
 
     if lightsail:
@@ -132,12 +180,21 @@ trap 'printf "AWSCC: Initialization failed at line %s\\n" "$LINENO" >&2' ERR
         config = {'users': ['default'], 'disable_root': launch.root_login == 'disabled',
                   'write_files': [{'path': path, 'content': command, 'permissions': '0700'}],
                   'runcmd': [['/bin/bash', path]]}
+        if launch.every_boot:
+            for filename, body, permissions in [
+                ('/var/lib/awscc/every-boot.sh', launch.every_boot.replace('\r\n', '\n'), '0700'),
+                ('/var/lib/awscc/boot-runner.sh', BOOT_RUNNER, '0700'),
+                ('/etc/systemd/system/awscc-boot.service', BOOT_UNIT, '0644'),
+            ]:
+                config['write_files'].append({'path': filename, 'content': body, 'permissions': permissions})
         if launch.username:
             config['users'].append({'name': launch.username, 'shell': '/bin/bash',
                                     'ssh_authorized_keys': keys, 'sudo': ['ALL=(ALL) NOPASSWD:ALL']})
         elif keys and launch.root_login == 'disabled':
             config['ssh_authorized_keys'] = keys
         result = '#cloud-config\n' + json.dumps(config)
-    if len(result.encode()) > (16384 if service == 'ec2' else 65536):
-        raise HTTPException(400, 'Combined initialization exceeds service user-data size limit')
+    size = len(result.encode())
+    limit = 16384 if service == 'ec2' else 65536
+    if size > limit:
+        raise HTTPException(400, f'Combined initialization exceeds service user-data size limit: {size} bytes, {size-limit} over')
     return result

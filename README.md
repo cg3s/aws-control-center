@@ -58,6 +58,32 @@ sudo awscc upgrade /path/to/aws-control-center
 
 ## 使用流程
 
+### 真实 AWS 联调
+
+开发机安装项目的 Python 依赖后，在仓库根目录执行 `python deploy/live_test.py`。启动器在同一终端管理 Web、监控和任务三个进程，默认监听 [本机联调台](http://127.0.0.1:8766)。开发数据在 `DATA_DIR/live-test`，默认管理员密码从其中的 `local-login.txt` 读取，也可以在启动前设置 `AWSCC_TEST_PASSWORD`。联调环境只列出在此环境绑定的凭据。远程部署通过 HTTPS 反代进入，并为三个进程一致设置 `AWSCC_LIVE_TEST=true`。
+
+1. 在“真实 AWS 联调”输入别名、12 位预期账户 ID、Access Key ID 和 Secret Access Key。密钥由服务端调用区域 STS 校验，网络和凭据错误会显示不同原因。若部署环境限制出站 HTTPS，需要让三个服务进程都能连接 AWS 区域端点。进入只读诊断区可逐项检查身份、账户信息、EC2 目录、配额、昨日账单、SSM 及请求 ID。
+2. 在测试账号的目标区域选已有子网、安全组、可用的 Ubuntu LTS 或 Amazon Linux 2023 AMI，以及与架构匹配的规格。需要 SSM 核验时，选择已启用 SSM Agent 的镜像和受管实例角色，并保证实例到 SSM 的网络通路；也可绑定已核对指纹、可读取 root 启动记录的 SSH 连接。登记演练后先核对资源并确认创建。选择到期自动终止时需保持监控和任务进程运行。
+3. 依次完成创建、重启、停机、启动。任务详情中应看到三次不同的 Boot ID、同一脚本版本和退出码。机内探针分别写入 `/var/lib/awscc/first-exercise` 与 `/var/lib/awscc/boot-exercise`。前者应有一行，后者应有三行。完成后预览清理、确认终止并复查磁盘，保留运行 ID 与结果。演练使用所选已有安全组。
+
+### 账户、启动和账单
+
+- **账户体检**会分别展示本地绑定时间和 AWS 账户创建时间。在“AWS 账户”激活目标账户后查看区域扫描进度。后台按账户分页读取 EC2、VPC 配额，默认每六小时刷新。可以在某一区域加载其他服务并单独刷新。缺失使用量显示“未知”；同一成员账户的费用以其 Linked Account ID 筛选。
+- **EC2 创建**的每次开机脚本用于 cloud-init + systemd Linux 镜像。首次脚本成功后启动 `awscc-boot.service`，后续开机由 systemd 执行。任务通过 SSM 或已绑定 SSH 读取退出码。运行中的 EC2 可在实例列表查看开机记录、预览改组、绑定公钥；用另一把私钥验证连接后可移除旧公钥。选择全协议预设会给指定网卡使用双向公网放通安全组，预览显示涉及的地址族。也可使用自定义入站或既有组。
+- **成本分析**支持按月同步每日流量明细，查询已填写规则的账户会在后台持续刷新。可按 AWS 账单费用设阈值，或按指定单位填写额度、单价、币种生成报价。Lightsail 套餐超额可按 AWS 的 `DataXfer-Out-Overage-Bytes` 用量类型复核。AWS 账单有延迟；更早的指标预警可在流量监控规则中设置。需要资源、单价、传输两端时可导入同账期标准 CUR CSV。[AWS Lightsail 账单用量类型](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-your-amazon-lightsail-bill.html)
+- **Telegram**在成本页设置频道和有发帖权限的 Bot，点“发送测试消息”验证投递。频道供本环境的监控与费用规则共同使用。发往真实频道前可先在开发部署配置单独频道。测试环境的环境变量为 `AWSCC_TEST_TELEGRAM_BOT_TOKEN`、`AWSCC_TEST_TELEGRAM_CHAT_ID`。
+
+### IAM 与验收
+
+| 操作 | 对应权限和范围 |
+| --- | --- |
+| 绑定与读取 | STS GetCallerIdentity；账户日期需要 `account:GetAccountInformation`；区域发现需要 `ec2:DescribeRegions`；配额需要 `servicequotas:ListServices`、`ListServiceQuotas`、`ListAWSDefaultServiceQuotas`。CloudWatch 用量和 EIP 计数分别使用 `cloudwatch:GetMetricStatistics`、`ec2:DescribeAddresses` |
+| 单台 EC2 演练 | EC2 目录与状态 Describe 权限，包括镜像、规格、子网、安全组、卷、实例属性。写操作使用 `RunInstances`、`CreateTags`、`RebootInstances`、`StopInstances`、`StartInstances`、`TerminateInstances`；`iam:PassRole` 限定到测试角色。按 AWS 支持的资源类型、区域与标签条件收窄 |
+| 可选网络、密钥和 SSM | `ec2:CreateSecurityGroup`、`AuthorizeSecurityGroupIngress`、`AuthorizeSecurityGroupEgress`、`ModifyNetworkInterfaceAttribute`、`ImportKeyPair`；SSM 需要 `ssm:DescribeInstanceInformation`、`SendCommand`、`GetCommandInvocation`。SendCommand 限定到测试实例及所需文档 |
+| 成本 | AWS Billing 中启用 Cost Explorer 并提供 `ce:GetCostAndUsage`、`ce:GetDimensionValues`。页面显示查询错误和上次同步时间。上传 CUR 时只导入账期和账户匹配的传输行 |
+
+升级时停止领取新任务，用 SQLite 在线备份或在三个进程停止后一起备份控制库、指标库和凭据密钥。先在副本启动新版本，验证旧模板与未完成任务，再重启实际部署。需要回退时，先用 ClientToken、实例 ID 与任务标签核对升级后产生的资源，再恢复对应数据库和密钥。Linux 执行器的离线回归可用 `bash tests/boot-cycle-smoke.sh` 验证。
+
 1. 在“AWS 账户”添加凭据并激活所需账户。控制台各业务页随当前账户切换，后台清单更新后即可查看资源。
 2. 在创建页选择区域与服务，填写配置、模板或脚本。
 3. 核对预览中的账户、区域、实例及关联磁盘策略，输入 `EXECUTE`；删除需输入 `DELETE`。
@@ -191,8 +217,8 @@ npm run typecheck
 npm run build
 ```
 
-CI 执行后端测试、前端类型检查和生产构建，以及 Linux 脚本语法检查。测试使用临时数据库和模拟 AWS/SSH，不创建真实实例。
+CI 配置包含后端测试、前端类型检查与构建、浏览器操作、Linux 启动脚本以及 Compose 和 systemd 部署烟测。自动化测试使用临时数据和模拟 AWS 响应。
 
-本次实现完成本地接口与生产构建验证；真实 AWS 创建/删除、Linux 各发行版 cloud-init、Docker/systemd/aaPanel 部署及真实 SSH 连通性仍需目标环境联调。浏览器控制服务在本次环境不可用，未完成交互式浏览器验收。
+本地已通过浏览器操作和 Linux 启动脚本测试，并用真实 AWS 账户核对了区域配额与流量超额账单。各项验证的环境、待验项目和复现步骤见[联调验收记录](docs/acceptance.md)。
 
 当前支持单管理员和单机部署；没有团队 RBAC、Spot、自动创建网络、进程级流量 Agent、自动创建/删除/替换实例规则。规则支持显式实例集合或标签动态匹配，可逐实例或按集合汇总判断；每条规则最多 100 台，触发时冻结目标。

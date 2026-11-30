@@ -32,7 +32,10 @@ def observe(web, target, *, network=False):
     x = api.describe_instances(InstanceIds=[target['instance']])['Reservations'][0]['Instances'][0]
     result = {'id': x['InstanceId'], 'state': x['State']['Name'],
             'public': x.get('PublicIpAddress', ''), 'private': x.get('PrivateIpAddress', ''),
-            'generation': x['InstanceId'], 'disk_policy': x.get('BlockDeviceMappings', []),
+            'generation': x['InstanceId'], 'disk_policy': [
+                {'DeviceName': b.get('DeviceName'), 'Ebs': {k: v for k,v in b.get('Ebs', {}).items()
+                                                           if k in ('VolumeId','Status','DeleteOnTermination')}}
+                for b in x.get('BlockDeviceMappings', [])],
             'image_id': x.get('ImageId', ''), 'detailed_monitoring': x.get('Monitoring', {}).get('State') == 'enabled',
             'created_at': next((t['Value'] for t in x.get('Tags', []) if t['Key'] == 'awscc-created-at'), '')}
     if network:
@@ -45,6 +48,9 @@ def observe(web, target, *, network=False):
                 association = interface.get('Association', {})
                 result.update(interface_id=interface_id, public=association.get('PublicIp', ''),
                               is_static=any(association.get(key) for key in ('AllocationId', 'CarrierIp', 'CustomerOwnedIp')))
+    run_tag = next((t['Value'] for t in x.get('Tags',[]) if t['Key']=='awscc-live-run'),None)
+    if run_tag:
+        result['live_test_run'] = run_tag
     return result
 
 
@@ -54,6 +60,26 @@ def assert_identity(web, target):
     account, partition = identity(web, target['profile'])
     if account != target['account_id'] or partition != target['partition']:
         raise HTTPException(409, 'Credential now resolves to a different AWS account')
+
+
+def deletion_inventory(web, api, target, current):
+    from botocore.exceptions import BotoCoreError, ClientError
+    disks = [b['Ebs'] for b in current.get('disk_policy',[]) if b.get('Ebs',{}).get('VolumeId')]
+    inventory = {'retained_volumes':[d['VolumeId'] for d in disks if not d.get('DeleteOnTermination')],
+                 'elastic_ips':[], 'snapshots':[], 'errors':[]}
+    try:
+        addresses = api.describe_addresses(Filters=[{'Name':'instance-id','Values':[target['instance']]}])
+        inventory['elastic_ips'] = [a['AllocationId'] for a in addresses.get('Addresses',[]) if a.get('AllocationId')]
+    except (ClientError,BotoCoreError) as exc:
+        inventory['errors'].append('DescribeAddresses · '+web.aws_error(exc))
+    if disks:
+        try:
+            snapshots = pages(api,'describe_snapshots','Snapshots',OwnerIds=['self'],
+                              Filters=[{'Name':'volume-id','Values':[d['VolumeId'] for d in disks]}])
+            inventory['snapshots'] = [s['SnapshotId'] for s in snapshots]
+        except (ClientError,BotoCoreError) as exc:
+            inventory['errors'].append('DescribeSnapshots · '+web.aws_error(exc))
+    return inventory
 
 
 def refresh_profile(web, profile):

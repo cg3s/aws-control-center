@@ -39,6 +39,7 @@ class FirewallRule(Strict):
 
 
 class Launch(Strict):
+    every_boot: str = Field(default='', max_length=40000)
     user_data: str = Field(default='', max_length=40000)
     ssh_public_key: str = Field(default='', max_length=12000)
     root_password: str = Field(default='', max_length=256, repr=False)
@@ -49,6 +50,8 @@ class Launch(Strict):
 
 
 class CreateOptions(Strict):
+    open_firewall: bool = False
+    inherit_user_data: bool = False
     blueprint_id: str = ''
     bundle_id: str = ''
     availability_zone: str = ''
@@ -68,7 +71,10 @@ class CreateOptions(Strict):
 
 
 class JobItem(Strict):
-    kind: Literal['create', 'delete', 'start', 'stop', 'reboot', 'rotate_ip', 'script', 'bootstrap_verify']
+    kind: Literal['create', 'delete', 'start', 'stop', 'reboot', 'rotate_ip', 'script', 'bootstrap_verify', 'firewall', 'bind_key','boot_retry']
+    public_key: str = Field(default='',max_length=15000)
+    remove_key: bool = False
+    interface_id: str = Field(default='',max_length=64)
     target: Target
     options: CreateOptions = Field(default_factory=CreateOptions)
     script_id: str = ''

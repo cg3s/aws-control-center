@@ -10,6 +10,19 @@ RULES = [
 ]
 
 
+def test_open_both_directions_respects_existing_egress(control):
+    _,_,_,aws = control
+    ipv4 = {'IpProtocol':'-1','IpRanges':[{'CidrIp':'0.0.0.0/0'}]}
+    ipv6 = {'IpProtocol':'-1','Ipv6Ranges':[{'CidrIpv6':'::/0'}]}
+    aws.create_security_group.return_value = {'GroupId':'sg-open'}
+    aws.describe_security_groups.side_effect=[
+        {'SecurityGroups':[]}, {'SecurityGroups':[{'IpPermissionsEgress':[ipv4]}]},
+        {'SecurityGroups':[{'IpPermissions':[ipv4,ipv6],'IpPermissionsEgress':[ipv4,ipv6]}]}]
+    assert firewall.open_group(aws,aws,'vpc-one',['0.0.0.0/0','::/0'])=='sg-open'
+    assert aws.authorize_security_group_ingress.call_count==2
+    aws.authorize_security_group_egress.assert_called_once_with(GroupId='sg-open',IpPermissions=[ipv6])
+
+
 @pytest.mark.parametrize('rule', [{**RULES[0], 'cidr': 'not-a-cidr'}, {**RULES[0], 'to_port': 21}])
 def test_invalid_firewall_rule_rejected_at_template_save(control, rule):
     _, client, headers, _ = control

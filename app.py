@@ -9,6 +9,7 @@ import secrets
 import sqlite3
 import sys
 import time
+from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,6 +27,9 @@ from controlplane.resources import enabled_profiles
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv('DATA_DIR', str(ROOT / 'data')))
+LIVE_TEST = os.getenv('AWSCC_LIVE_TEST', '').lower() == 'true'
+if LIVE_TEST:
+    DATA_DIR = DATA_DIR / 'live-test'
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / 'control.db'
 PASSWORD = os.getenv('APP_PASSWORD', '')
@@ -44,7 +48,7 @@ app = FastAPI(title='AWS Control Center', docs_url=None, redoc_url=None)
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(request: Request, exc: RequestValidationError):
-    if request.url.path == '/api/key-accounts':
+    if request.url.path.startswith(('/api/key-accounts', '/api/telegram/channel')):
         return JSONResponse(status_code=422, content={'detail': 'Invalid AWS credential form fields'})
     if request.url.path.startswith('/api/tasks') or request.url.path.startswith('/api/configurations'):
         return JSONResponse(status_code=422, content={'detail': 'Invalid request fields; check configuration and task inputs'})
@@ -91,6 +95,7 @@ def initialize_db():
         c.execute('''CREATE TABLE IF NOT EXISTS key_accounts (
             alias TEXT PRIMARY KEY, access_key_id TEXT NOT NULL, secret_encrypted BLOB NOT NULL,
             aws_account_id TEXT NOT NULL, arn TEXT NOT NULL, created_at TEXT NOT NULL)''')
+        c.execute('CREATE TABLE IF NOT EXISTS key_verified(alias TEXT PRIMARY KEY, verified_at TEXT NOT NULL)')
         c.execute('''CREATE TABLE IF NOT EXISTS app_settings (
             name TEXT PRIMARY KEY, value TEXT NOT NULL)''')
         c.execute('''CREATE TABLE IF NOT EXISTS accounts (
@@ -134,6 +139,8 @@ def auth(request: Request):
 
 
 def base_profiles():
+    if LIVE_TEST:
+        return []
     return list(boto3.Session().available_profiles)
 
 
@@ -144,7 +151,7 @@ def accounts():
 
 def vault_key():
     # Shared encrypted key used by all API and Worker processes.
-    supplied = os.getenv('AWSCC_ENCRYPTION_KEY', '').strip()
+    supplied = os.getenv('AWSCC_TEST_ENCRYPTION_KEY' if LIVE_TEST else 'AWSCC_ENCRYPTION_KEY', '').strip()
     if supplied:
         return supplied.encode('ascii')
     key_path = DATA_DIR / 'credential.key'
@@ -170,7 +177,8 @@ def vault():
 
 def saved_keys():
     with db() as c:
-        return [dict(x) for x in c.execute('''SELECT alias,access_key_id,aws_account_id,arn,created_at
+        return [dict(x) for x in c.execute('''SELECT alias,access_key_id,aws_account_id,arn,created_at,
+                                          (SELECT verified_at FROM key_verified v WHERE v.alias=key_accounts.alias) AS verified_at
                                           FROM key_accounts ORDER BY alias''').fetchall()]
 
 
@@ -214,14 +222,14 @@ def aws_session(profile):
         return boto3.Session(profile_name=item)
     if kind == 'key':
         with db() as c:
-            row = c.execute('SELECT secret_encrypted FROM key_accounts WHERE alias=?', (profile,)).fetchone()
+            row = c.execute('SELECT access_key_id,secret_encrypted FROM key_accounts WHERE alias=?', (profile,)).fetchone()
         if not row:
             raise HTTPException(404, 'Credential entry not found')
         try:
             secret = vault().decrypt(row['secret_encrypted']).decode('utf-8')
         except InvalidToken:
             raise HTTPException(503, 'Credential decryption failed; check encryption key')
-        return boto3.Session(aws_access_key_id=item['access_key_id'],
+        return boto3.Session(aws_access_key_id=row['access_key_id'],
                              aws_secret_access_key=secret)
     source = item['source_profile']
     if source not in base_profiles() + [x['alias'] for x in saved_keys()]:
@@ -250,6 +258,17 @@ def aws_error(exc):
     return type(exc).__name__ + ': AWS request failed'
 
 
+def sts_error(exc, region):
+    code = exc.response.get('Error',{}).get('Code','ClientError') if isinstance(exc,ClientError) else type(exc).__name__
+    if code in ('EndpointConnectionError','ConnectTimeoutError','ReadTimeoutError','ProxyConnectionError','SSLError'):
+        return 502, f'控制台服务器连接 AWS STS 失败（{region} · {code}）。请检查服务进程的出站 HTTPS、代理及证书。'
+    if code in ('InvalidClientTokenId','UnrecognizedClientException','ExpiredToken','ExpiredTokenException'):
+        return 400, f'AWS STS 拒绝此凭据（{code}）。请核对 Access Key 状态，临时凭据还需 Session Token。'
+    if code in ('SignatureDoesNotMatch','InvalidSignatureException','RequestExpired','SignatureExpired'):
+        return 400, f'AWS STS 签名校验失败（{code}）。请核对 Secret Access Key 和服务器时间。'
+    return 400, f'AWS STS 验证失败（{region} · {code}）'
+
+
 class Login(BaseModel):
     password: str
 
@@ -265,6 +284,7 @@ class KeyAccountIn(BaseModel):
     alias: str = Field(min_length=2, max_length=40)
     access_key_id: str = Field(min_length=16, max_length=128)
     secret_access_key: str = Field(min_length=20, max_length=256)
+    expected_account_id: str | None = Field(default=None, pattern=r'^[0-9]{12}$')
 
 
 class ActivateAccountIn(BaseModel):
@@ -349,7 +369,7 @@ def logout(request: Request, response: Response):
 def config():
     profiles = available_profiles()
     enabled = enabled_profiles(sys.modules[__name__], profiles)
-    return {'profiles': profiles, 'active_profile': active_profile(enabled), 'regions': REGIONS}
+    return {'profiles': profiles, 'active_profile': active_profile(enabled), 'regions': REGIONS, 'live_test': LIVE_TEST}
 
 
 @app.get('/api/accounts', dependencies=[Depends(auth)])
@@ -383,6 +403,7 @@ def remove_account(alias: str, request: Request):
     with db() as c:
         count = c.execute('DELETE FROM accounts WHERE alias=?', (alias,)).rowcount
         if count:
+            forget_account_reports(c, alias)
             c.execute("DELETE FROM app_settings WHERE name='active_profile' AND value=?", (alias,))
     if not count:
         raise HTTPException(404, 'Account not found')
@@ -393,7 +414,7 @@ def remove_account(alias: str, request: Request):
 @app.get('/api/key-accounts', dependencies=[Depends(auth)])
 def list_key_accounts():
     # Deliberately never expose full keys or encrypted secrets.
-    return {'items': [{**{k: x[k] for k in ('alias','aws_account_id','arn','created_at')},
+    return {'items': [{**{k: x[k] for k in ('alias','aws_account_id','arn','created_at','verified_at')},
                       'access_key_tail': x['access_key_id'][-4:]} for x in saved_keys()],
             'active_profile': active_profile()}
 
@@ -404,23 +425,38 @@ def create_key_account(item: KeyAccountIn, request: Request):
         raise HTTPException(400, 'Invalid account alias')
     if item.alias in available_profiles():
         raise HTTPException(409, 'Account alias already exists')
+    identity = validate_credentials(item, request)
+    return save_new_credentials(item, identity, request)
+
+
+def validate_credentials(item, request):
     if not re.fullmatch(r'[A-Z0-9]{16,128}', item.access_key_id):
         raise HTTPException(400, 'Invalid Access Key ID format')
     # Validate keys with AWS STS before saving them; only mask errors to avoid leakage.
     try:
         identity = boto3.Session(aws_access_key_id=item.access_key_id,
                                  aws_secret_access_key=item.secret_access_key).client(
-                                     'sts', region_name='us-east-1', config=AWS_CONFIG).get_caller_identity()
+                                     'sts', region_name=REGIONS[0], config=AWS_CONFIG).get_caller_identity()
     except (ClientError, BotoCoreError, OSError) as exc:
         audit(ip_of(request), 'credential', profile=item.alias, operation='create', result='failed',
               detail=aws_error(exc))
-        raise HTTPException(400, 'AWS credential validation failed; verify key, IAM status and network')
+        status,detail = sts_error(exc,REGIONS[0])
+        raise HTTPException(status, detail) from None
+    if item.expected_account_id and item.expected_account_id != identity['Account']:
+        raise HTTPException(409, 'AWS 账户 ID 与预期不一致')
+    return identity
+
+
+def save_new_credentials(item, identity, request):
     encrypted = vault().encrypt(item.secret_access_key.encode('utf-8'))
     try:
         with db() as c:
             c.execute('''INSERT INTO key_accounts(alias,access_key_id,secret_encrypted,aws_account_id,arn,created_at)
                          VALUES(?,?,?,?,?,?)''', (item.alias,item.access_key_id,encrypted,
                           identity['Account'],identity['Arn'],datetime.now(timezone.utc).isoformat()))
+            c.execute('INSERT INTO key_verified SELECT alias,created_at FROM key_accounts WHERE alias=?', (item.alias,))
+            from controlplane.quotas import enqueue
+            enqueue(c, item.alias)
     except sqlite3.IntegrityError:
         raise HTTPException(409, 'Account alias already exists')
     audit(ip_of(request), 'credential', profile=item.alias, operation='create',
@@ -428,15 +464,45 @@ def create_key_account(item: KeyAccountIn, request: Request):
     return {'ok':True, 'alias':item.alias, 'aws_account_id':identity['Account'], 'arn':identity['Arn']}
 
 
+@app.put('/api/key-accounts/{alias}', dependencies=[Depends(auth)])
+def rotate_key_account(alias: str, item: KeyAccountIn, request: Request):
+    if item.alias != alias:
+        raise HTTPException(400, '账户别名不一致')
+    with db() as c:
+        previous = c.execute('SELECT * FROM key_accounts WHERE alias=?', (alias,)).fetchone()
+    if not previous:
+        raise HTTPException(404, 'Saved credential not found')
+    identity = validate_credentials(item, request)
+    if identity['Account'] != previous['aws_account_id'] or identity['Arn'].split(':')[1] != previous['arn'].split(':')[1]:
+        raise HTTPException(409, '密钥必须属于原 AWS 账户和分区')
+    encrypted = vault().encrypt(item.secret_access_key.encode())
+    with db() as c:
+        updated = c.execute('UPDATE key_accounts SET access_key_id=?,secret_encrypted=?,arn=? WHERE alias=? AND secret_encrypted=?',
+                            (item.access_key_id, encrypted, identity['Arn'], alias, previous['secret_encrypted']))
+        if not updated.rowcount:
+            raise HTTPException(409, '凭据已变更，请刷新')
+        c.execute("UPDATE quota_scans SET payload='{}',error='',updated_at=NULL,next_at=0,lease=0 WHERE profile=?",(alias,))
+        c.execute('DELETE FROM quota_global WHERE profile=?',(alias,))
+        c.execute("UPDATE billing_reports SET payload='{}',error='',updated_at=NULL,next_at=0,lease=0 WHERE profile=?",(alias,))
+        c.execute("DELETE FROM v2_reports WHERE name IN (?, 'cost/all')",('cost/'+alias,))
+        c.execute('INSERT OR REPLACE INTO key_verified VALUES(?,?)', (alias, datetime.now(timezone.utc).isoformat()))
+    audit(ip_of(request), 'credential', profile=alias, operation='rotate')
+    return {'alias': alias, 'aws_account_id': identity['Account']}
+
+
 @app.post('/api/key-accounts/{alias}/verify', dependencies=[Depends(auth)])
 def verify_key_account(alias: str, request: Request):
     if alias not in {x['alias'] for x in saved_keys()}:
         raise HTTPException(404, 'Saved credential not found')
     try:
-        identity = aws_session(alias).client('sts',region_name='us-east-1',config=AWS_CONFIG).get_caller_identity()
+        identity = aws_session(alias).client('sts',region_name=REGIONS[0],config=AWS_CONFIG).get_caller_identity()
     except (ClientError, BotoCoreError, OSError) as exc:
         audit(ip_of(request), 'credential', profile=alias, operation='verify', result='failed', detail=aws_error(exc))
-        raise HTTPException(502, 'AWS STS verification failed')
+        status,detail = sts_error(exc,REGIONS[0])
+        raise HTTPException(status,detail) from None
+    with db() as c:
+        c.execute('INSERT OR REPLACE INTO key_verified SELECT alias,? FROM key_accounts WHERE alias=? AND aws_account_id=?',
+                  (datetime.now(timezone.utc).isoformat(), alias, identity['Account']))
     audit(ip_of(request), 'credential', profile=alias, operation='verify')
     return {'alias':alias, 'aws_account_id':identity['Account'],'arn':identity['Arn']}
 
@@ -463,8 +529,10 @@ def delete_key_account(alias: str, request: Request):
     check_account_dependencies(alias)
     with db() as c:
         count = c.execute('DELETE FROM key_accounts WHERE alias=?',(alias,)).rowcount
+        c.execute('DELETE FROM key_verified WHERE alias=?', (alias,))
         if not count:
             raise HTTPException(404, 'Saved credential not found')
+        forget_account_reports(c, alias)
         c.execute("DELETE FROM app_settings WHERE name='active_profile' AND value=?",(alias,))
     audit(ip_of(request), 'credential', profile=alias, operation='delete')
     return {'ok':True, 'active_profile':active_profile()}
@@ -565,10 +633,17 @@ def _fetch_costs(profile):
     end = (today + timedelta(days=1)).isoformat()
     try:
         api = client(profile, 'ce', 'us-east-1')
-        data = api.get_cost_and_usage(TimePeriod={'Start': start, 'End': end}, Granularity='MONTHLY',
-                                      Metrics=['UnblendedCost'], GroupBy=[{'Type': 'DIMENSION', 'Key': 'SERVICE'}])
-        groups = data.get('ResultsByTime', [{}])[0].get('Groups', [])
-        items = [{'name': x['Keys'][0], 'amount': round(float(x['Metrics']['UnblendedCost']['Amount']), 4)} for x in groups]
+        from controlplane.billing import each_page
+        account = client(profile,'sts',REGIONS[0]).get_caller_identity()['Account']
+        amounts = {}
+        for page in each_page(api.get_cost_and_usage, TimePeriod={'Start': start,'End': end}, Granularity='MONTHLY',
+                              Filter={'Dimensions':{'Key':'LINKED_ACCOUNT','Values':[account]}},
+                              Metrics=['UnblendedCost'], GroupBy=[{'Type':'DIMENSION','Key':'SERVICE'}]):
+            for period in page['ResultsByTime']:
+                for group in period['Groups']:
+                    name = group['Keys'][0]
+                    amounts[name] = amounts.get(name,Decimal(0)) + Decimal(group['Metrics']['UnblendedCost']['Amount'])
+        items = [{'name':name,'amount':float(amount)} for name,amount in amounts.items()]
         return {'currency': 'USD', 'month': start[:7], 'items': sorted(items, key=lambda x: -x['amount']),
                 'total': round(sum(x['amount'] for x in items), 4)}
     except (ClientError, BotoCoreError) as e:
@@ -731,9 +806,31 @@ def mutation_client(profile, service, region):
         config=Config(connect_timeout=5, read_timeout=18, retries={'total_max_attempts': 1, 'mode': 'standard'}))
 
 
+def forget_account_reports(c, alias):
+    c.execute('DELETE FROM quota_global WHERE profile=?',(alias,))
+    c.execute('DELETE FROM quota_scans WHERE profile=?',(alias,))
+    c.execute('DELETE FROM billing_reports WHERE profile=?',(alias,))
+    c.execute('DELETE FROM cur_details WHERE profile=?',(alias,))
+    c.execute("DELETE FROM v2_reports WHERE name IN (?, 'cost/all')",('cost/'+alias,))
+    c.execute('DELETE FROM v2_inventory WHERE profile=?',(alias,))
+    c.execute("DELETE FROM v2_deliveries WHERE EXISTS (SELECT 1 FROM billing_rules r WHERE r.profile=? AND v2_deliveries.id LIKE 'billing/'||r.id||'/%')",(alias,))
+    for table,field in [('billing_rule_start','id'),('billing_state','rule_id'),('billing_alerts','rule_id')]:
+        c.execute(f'DELETE FROM {table} WHERE {field} IN (SELECT id FROM billing_rules WHERE profile=?)',(alias,))
+    c.execute('DELETE FROM billing_rules WHERE profile=?',(alias,))
+
+
+def pending_live_runs(c, alias):
+    return c.execute("""SELECT r.id FROM live_runs r JOIN v2_jobs j ON j.request_key='live/'||r.id||'/create'
+                        JOIN v2_items i ON i.job_id=j.id AND (i.status NOT IN ('failed','canceled') OR
+                          json_extract(i.result,'$.instance_id') IS NOT NULL)
+                        WHERE r.profile=? AND r.cleanup NOT LIKE '已核实%' LIMIT 1""",(alias,)).fetchone()
+
+
 def check_account_dependencies(alias):
     from controlplane.store import documents
     with db() as c:
+        if pending_live_runs(c,alias):
+            raise HTTPException(409,'此账户有尚未完成资源清点的真实测试运行')
         if c.execute("SELECT 1 FROM accounts WHERE source_profile=?", (alias,)).fetchone():
             raise HTTPException(409, 'Account is used as an AssumeRole source')
         if c.execute("SELECT 1 FROM v2_items WHERE json_extract(target,'$.profile')=? AND status NOT IN ('succeeded','failed','unknown','canceled')", (alias,)).fetchone():

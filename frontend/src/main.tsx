@@ -13,10 +13,11 @@ import {Resources, TrafficCenter} from './Resources';
 import {Create, Tasks} from './Tasks';
 import {Configurations} from './Configurations';
 import {Accounts, Cost, Network, Audit, Events} from './Operations';
+import {LiveTest} from './LiveTest';
 import './style.css';
 const {Header, Sider, Content} = Layout;
 
-const menuItems: MenuProps['items'] = [
+const menuItems: NonNullable<MenuProps['items']> = [
   {key: 'overview', label: '总览', icon: <DashboardOutlined aria-hidden="true"/>},
   {
     type: 'group', key: 'resources-group', label: '资源管理', children: [
@@ -49,13 +50,13 @@ const menuItems: MenuProps['items'] = [
   },
 ];
 
-type Config = {profiles:string[];regions:string[];active_profile:string|null};
-type Summary = {total:number;running:number;stopped:number;errors:unknown[];automation_paused:boolean;task_counts:Record<string,number>;workers:{name:string;seen_at:string;detail:string}[]};
+type Config = {live_test:boolean;profiles:string[];regions:string[];active_profile:string|null};
+type Summary = {last_success?:Record<string,string|null>;total:number;running:number;stopped:number;errors:unknown[];automation_paused:boolean;task_counts:Record<string,number>;workers:{name:string;seen_at:string;detail:string}[]};
 function Overview({filters, epoch}: {filters: Filters; epoch: number}) {
  const {profile, region, service} = filters;
  const {data,error} = useRemote<Summary>('/dashboard/summary?' + qs({profiles: profile, region, service}), epoch);
  return <><ErrorBox error={error}/><div className="stats">{[['实例总数',data?.total],['运行中',data?.running],['已停止',data?.stopped],['待处理',data?.task_counts.queued]].map(([title,value]) => <Card key={String(title)}><Statistic title={String(title)} value={value ?? '—'}/></Card>)}</div>
- <Card title="后台服务状态" className="section"><Space><Button danger onClick={() => void attempt(async () => {await post('/automation/pause?paused=true'); window.dispatchEvent(new Event('refresh-data'));})}>全局暂停自动化</Button><Button onClick={() => void attempt(async () => {await post('/automation/pause?paused=false'); window.dispatchEvent(new Event('refresh-data'));})}>全局恢复自动化</Button><span>{data?.automation_paused?'自动化已暂停':'自动化正常'}</span></Space><Table rowKey="name" dataSource={data?.workers} columns={[{title:'服务',dataIndex:'name'}, {title:'最近心跳 UTC',dataIndex:'seen_at'}, {title:'状态',render:(_,x) => Date.now()-Date.parse(x.seen_at)>900000?'心跳过期':'在线'}]}/></Card>{!!data?.errors.length && <Alert type="warning" message="清单有部分错误或尚未采集" description={JSON.stringify(data.errors)}/>}</>;
+ <Card title="后台服务状态" className="section"><Space><Button danger onClick={() => void attempt(async () => {await post('/automation/pause?paused=true'); window.dispatchEvent(new Event('refresh-data'));})}>全局暂停自动化</Button><Button onClick={() => void attempt(async () => {await post('/automation/pause?paused=false'); window.dispatchEvent(new Event('refresh-data'));})}>全局恢复自动化</Button><span>{data?.automation_paused?'自动化已暂停':'自动化正常'}</span></Space><p>最近成功　配额 {data?.last_success?.quotas ?? '待扫描'}　账单 {data?.last_success?.billing ?? '待同步'}　频道投递 {data?.last_success?.telegram ?? '待投递'}</p><Table rowKey="name" dataSource={data?.workers} columns={[{title:'服务',dataIndex:'name'}, {title:'最近心跳 UTC',dataIndex:'seen_at'}, {title:'状态',render:(_,x) => Date.now()-Date.parse(x.seen_at)>900000?'心跳过期':'在线'}]}/></Card>{!!data?.errors.length && <Alert type="warning" message="清单有部分错误或尚未采集" description={JSON.stringify(data.errors)}/>}</>;
 }
 function App() {
  const [config,setConfig] = useState<Config>(), [password,setPassword] = useState(''), [error,setError] = useState(''), [loading,setLoading] = useState(false);
@@ -79,7 +80,7 @@ function App() {
    <Layout className="app">
      <Sider breakpoint="lg" collapsedWidth="0" width={230}>
        <div className="logo">☁ AWS Control Center</div>
-       <Menu theme="dark" mode="inline" aria-label="控制台菜单" selectedKeys={[tab]} onClick={e => setTab(e.key)} items={menuItems}/>
+       <Menu theme="dark" mode="inline" aria-label="控制台菜单" selectedKeys={[tab]} onClick={e => setTab(e.key)} items={config.live_test ? [...menuItems, {key:'live-test', label:'真实 AWS 联调'}] : menuItems}/>
      </Sider>
      <Layout>
        <Header className="topbar">
@@ -90,7 +91,8 @@ function App() {
          </Space>
        </Header>
        <Content className="content">
-         {tab === 'accounts' ? <Accounts profiles={config.profiles} active={profile} epoch={epoch} refresh={accountRefresh}/>
+         {tab === 'live-test' && config.live_test ? <LiveTest epoch={epoch} profiles={config.profiles} regions={config.regions} refresh={accountRefresh}/>
+           : tab === 'accounts' ? <Accounts regions={config.regions} profiles={config.profiles} active={profile} epoch={epoch} refresh={accountRefresh}/>
            : !filters ? <Alert type="info" showIcon message="请先激活 AWS 账户"
                action={<Button onClick={() => setTab('accounts')}>前往账户管理</Button>}/>
            : <React.Fragment key={filters.profile}>

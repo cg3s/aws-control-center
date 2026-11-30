@@ -19,6 +19,21 @@ def migrate(web):
     with web.db() as c:
         c.executescript('''
         CREATE TABLE IF NOT EXISTS schema_versions(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS boot_records(resource TEXT NOT NULL,boot_id TEXT NOT NULL,version TEXT NOT NULL,
+          started_at TEXT NOT NULL,ended_at TEXT NOT NULL,status TEXT NOT NULL,exit_code INTEGER NOT NULL,
+          PRIMARY KEY(resource,boot_id,version));
+        CREATE TABLE IF NOT EXISTS boot_versions(resource TEXT PRIMARY KEY,version TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS boot_attempts(resource TEXT NOT NULL,boot_id TEXT NOT NULL,version TEXT NOT NULL,
+          started_at TEXT NOT NULL,ended_at TEXT NOT NULL,status TEXT NOT NULL,exit_code INTEGER NOT NULL,attempt TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS live_runs(id TEXT PRIMARY KEY,profile TEXT NOT NULL,account_id TEXT NOT NULL,
+          partition TEXT NOT NULL,region TEXT NOT NULL,created_at TEXT NOT NULL,expires REAL NOT NULL,settings TEXT NOT NULL,
+          inventory TEXT NOT NULL,cleanup TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS quota_scans(
+          profile TEXT NOT NULL, region TEXT NOT NULL, service TEXT NOT NULL, next_at REAL NOT NULL,
+          lease REAL NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
+          checked_at TEXT, updated_at TEXT, PRIMARY KEY(profile,region,service));
+        CREATE TABLE IF NOT EXISTS quota_global(profile TEXT NOT NULL,service TEXT NOT NULL,code TEXT NOT NULL,
+          payload TEXT NOT NULL,PRIMARY KEY(profile,service,code));
         CREATE TABLE IF NOT EXISTS v2_documents(
           id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL,
           payload BLOB NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -40,6 +55,18 @@ def migrate(web):
           items TEXT NOT NULL, errors TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS v2_account_settings(profile TEXT PRIMARY KEY, group_name TEXT NOT NULL, enabled INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS v2_reports(name TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS billing_reports(profile TEXT NOT NULL,month TEXT NOT NULL,next_at REAL NOT NULL,
+          payload TEXT NOT NULL DEFAULT '{}',error TEXT NOT NULL DEFAULT '',updated_at TEXT,lease REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY(profile,month));
+        CREATE TABLE IF NOT EXISTS billing_rules(id TEXT PRIMARY KEY,profile TEXT NOT NULL,payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS billing_rule_start(id TEXT PRIMARY KEY,month TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS billing_alerts(rule_id TEXT NOT NULL,month TEXT NOT NULL,sent_at REAL NOT NULL,
+          sequence INTEGER NOT NULL,PRIMARY KEY(rule_id,month));
+        CREATE TABLE IF NOT EXISTS delivery_feedback(id TEXT PRIMARY KEY,error TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS cur_details(profile TEXT NOT NULL,month TEXT NOT NULL,account_id TEXT NOT NULL,
+          partition TEXT NOT NULL,updated_at TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(profile,month));
+        CREATE TABLE IF NOT EXISTS billing_state(rule_id TEXT NOT NULL,month TEXT NOT NULL,hit INTEGER NOT NULL,
+          PRIMARY KEY(rule_id,month));
         CREATE TABLE IF NOT EXISTS v2_rule_state(
           rule_id TEXT NOT NULL, target_key TEXT NOT NULL, streak INTEGER NOT NULL DEFAULT 0,
           active INTEGER NOT NULL DEFAULT 0, last_bucket TEXT, last_trigger TEXT,
@@ -53,6 +80,7 @@ def migrate(web):
           next_at REAL NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0);
         ''')
         c.execute('INSERT OR IGNORE INTO schema_versions VALUES(1,?)', (stamp(),))
+        c.execute('INSERT OR IGNORE INTO schema_versions VALUES(2,?)', (stamp(),))
         for row in c.execute("SELECT id,payload FROM v2_documents WHERE kind='rule'").fetchall():
             payload = json.loads(web.vault().decrypt(row['payload']))
             c.execute('INSERT OR IGNORE INTO v2_rule_flags VALUES(?,?)', (row['id'], int(payload['enabled'])))

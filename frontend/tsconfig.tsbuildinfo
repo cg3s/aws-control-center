@@ -1,1 +1,1 @@
-{"root":["./src/configurations.tsx","./src/operations.tsx","./src/resources.tsx","./src/tasks.tsx","./src/api.ts","./src/main.tsx","./src/shared.tsx"],"version":"5.8.3"}
+{"root":["./src/accounthealth.tsx","./src/configurations.tsx","./src/firewallfields.tsx","./src/instanceaccess.tsx","./src/keybinding.tsx","./src/livetest.tsx","./src/operations.tsx","./src/resources.tsx","./src/tasks.tsx","./src/transfercosts.tsx","./src/api.ts","./src/main.tsx","./src/shared.tsx"],"version":"5.8.3"}

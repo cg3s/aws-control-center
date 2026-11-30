@@ -8,8 +8,8 @@ from uuid import uuid4
 from datetime import datetime, timezone
 from fastapi import HTTPException
 from botocore.exceptions import ClientError
-from . import firewall, ip_rotation, resources, ssh
-from .bootstrap import render
+from . import firewall, ip_rotation, resources, ssh, boot_records, keys
+from .bootstrap import render, VERIFY_BOOT
 from .models import Launch
 from .store import stamp, document, documents, heartbeat
 
@@ -28,6 +28,22 @@ def mutate(api, method, target, **kwargs):
 
 def encode(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'))
+
+
+def request_fingerprint(request):
+    data = request.model_dump(exclude={'confirm','preview_id'})
+    for item in data['items']:
+        # Old receipts and prepared previews include all defaults from the old model.
+        for name in ('remove_key','public_key','interface_id'):
+            if not item[name]:
+                del item[name]
+        options = item['options']
+        for name in ('open_firewall','inherit_user_data'):
+            if not options[name]:
+                del options[name]
+        if not options['launch']['every_boot']:
+            del options['launch']['every_boot']
+    return hashlib.sha256(encode(data).encode()).hexdigest()
 
 
 def not_found(exc):
@@ -61,16 +77,47 @@ class Jobs:
                 raise HTTPException(409, 'Instance was replaced; select the current resource')
             target['generation'] = current['generation']
             payload['before'] = current
+            if item.kind == 'firewall':
+                if target['service'] != 'ec2':
+                    raise HTTPException(400,'改组仅适用于 EC2 网卡')
+                api = w.client(target['profile'],'ec2',target['region'])
+                net = firewall.interface_state(api,target['instance'],item.interface_id)
+                payload['before']['interface'] = net
+                groups = options['security_group_ids']
+                if options['open_firewall'] and not groups:
+                    payload['open_cidrs'] = net['cidrs']
+                elif groups and not options['open_firewall']:
+                    firewall.validate_groups(api,groups,net['vpc'])
+                    payload['before']['requested_groups'] = groups
+                else:
+                    raise HTTPException(400,'请选择一键放通或指定目标组')
+            if item.kind == 'boot_retry':
+                if target['service'] != 'ec2' or current['state']!='running':
+                    raise HTTPException(409,'重试启动脚本需要正在运行的 EC2')
+                with w.db() as c:
+                    last = c.execute('SELECT * FROM boot_records WHERE resource=? ORDER BY started_at DESC LIMIT 1',
+                                     (boot_records.resource_key(target),)).fetchone()
+                if not last or last['status'] not in ('failed','timeout'):
+                    raise HTTPException(409,'请先核验本次开机失败记录')
+                payload['retry_boot_id'] = last['boot_id']
+                payload['expected_boot_version'] = last['version']
+                payload['before']['retry_boot_id'] = last['boot_id']
+            if target['service'] == 'ec2' and item.kind in ('start','reboot','bootstrap_verify'):
+                with w.db() as c:
+                    saved = c.execute('SELECT version FROM boot_versions WHERE resource=?',(boot_records.resource_key(target),)).fetchone()
+                if saved:
+                    payload['expected_boot_version'] = saved['version']
             if item.kind == 'rotate_ip':
                 ip_rotation.validate(target, current)
-            if item.kind in ('script', 'bootstrap_verify'):
+            if item.kind in ('script', 'bootstrap_verify','bind_key'):
                 connection_id = item.connection_id
                 if not connection_id:
                     resource_key = '/'.join([partition, account, target['region'], target['service'], target['instance']])
                     connection_id = next((r['id'] for r in documents(w, 'connection') if r['payload'].get('resource_key') == resource_key), '')
-                connection = document(w, connection_id, 'connection')
-                payload['connection'] = connection['payload']
-                payload['connection_version'] = connection['version']
+                if connection_id or item.kind in ('script','bind_key') or target['service'] != 'ec2':
+                    connection = document(w, connection_id, 'connection')
+                    payload['connection'] = connection['payload']
+                    payload['connection_version'] = connection['version']
                 if item.kind == 'script':
                     script = document(w, item.script_id, 'script')
                     payload['script'] = script['payload']
@@ -80,13 +127,29 @@ class Jobs:
                         raise HTTPException(400, 'AWSCC_ environment variables are reserved')
                     parameters |= {'AWSCC_INSTANCE': target['instance'], 'AWSCC_REGION': target['region'], 'AWSCC_PROFILE': target['profile']}
                     payload['script']['body'] = '\n'.join('export '+k+'='+shlex.quote(v) for k,v in parameters.items())+'\n'+payload['script']['body']
+                elif item.kind == 'bind_key':
+                    if target['service']!='ec2' or current['state']!='running':
+                        raise HTTPException(409,'请选择运行中的 EC2 实例')
+                    key,fingerprint = keys.public_key(item.public_key)
+                    payload['connection']['sudo'] = False
+                    if item.remove_key:
+                        replacement = payload['connection'].get('private_key')
+                        if not replacement or ssh.private_key(replacement).get_base64() == key.split()[1]:
+                            raise HTTPException(409,'移除旧公钥需要使用另一把私钥绑定 SSH 连接')
+                        payload['connection']['password'] = ''
+                    payload['before']['key_binding'] = {'user':payload['connection']['username'],'fingerprint':fingerprint,
+                                                        'operation':'remove' if item.remove_key else 'add'}
+                    payload['script'] = keys.bind_script(key,item.remove_key)
                 else:
-                    payload['script'] = {'body': 'cloud-init status --wait --long', 'timeout': 600}
+                    payload['script'] = {'body': VERIFY_BOOT if target['service'] == 'ec2' else 'cloud-init status --wait --long',
+                                         'timeout': 1000}
             if item.kind == 'delete' and target['service'] == 'ec2':
                 api = w.client(target['profile'], 'ec2', target['region'])
                 protection = api.describe_instance_attribute(InstanceId=target['instance'], Attribute='disableApiTermination')
                 if protection.get('DisableApiTermination', {}).get('Value'):
                     raise HTTPException(409, 'EC2 termination protection is enabled')
+                payload['before']['termination_protection'] = False
+                payload['before']['retained_resources'] = resources.deletion_inventory(w,api,target,current)
             return payload
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{1,62}', target['instance']):
             raise HTTPException(400, 'Create names must be 2–63 letters, digits or hyphens')
@@ -97,7 +160,14 @@ class Jobs:
             launch.update({k: options['launch'][k] for k in item.options.launch.model_fields_set})
             payload['bootstrap_version'] = template['version']
         initialization = Launch(**launch)
+        if options['open_firewall'] and (target['service'] != 'ec2' or initialization.firewall_rules):
+            raise HTTPException(400, '双向全协议预设仅用于 EC2，不能与自定义规则同时使用')
+        if options['inherit_user_data'] and (not options['launch_template_id'] or target['service'] != 'ec2' or
+                                            initialization.model_dump(exclude={'firewall_rules'}) != Launch().model_dump(exclude={'firewall_rules'})):
+            raise HTTPException(400, '沿用模板 UserData 时请清空本次 SSH 和脚本覆盖项')
         bootstrap = render(initialization, target['service'])
+        if initialization.every_boot:
+            payload['expected_boot_version'] = hashlib.sha256(initialization.every_boot.replace('\r\n','\n').encode()).hexdigest()
         rules = [rule.model_dump() for rule in initialization.firewall_rules]
         if rules:
             payload['firewall_rules'] = rules
@@ -151,11 +221,20 @@ class Jobs:
             if not image or image[0].get('Platform') == 'windows' or image[0].get('State') != 'available':
                 raise HTTPException(400, 'Choose an available Linux AMI')
             types = api.describe_instance_types(InstanceTypes=[args.get('InstanceType', '')])['InstanceTypes']
+            from .quotas import preflight
+            if re.match(r'^(?:a1\.|[cdhimrtz]\d)',args.get('InstanceType','')):
+                payload['quota_check'] = preflight(w,target['profile'],target['region'])
             if image[0]['Architecture'] not in types[0]['ProcessorInfo']['SupportedArchitectures']:
                 raise HTTPException(400, 'AMI architecture does not match instance type')
             subnet = api.describe_subnets(SubnetIds=[args.get('SubnetId', '')])['Subnets'][0]
-            if rules:
+            if rules or options['open_firewall']:
                 payload['firewall_vpc_id'] = subnet['VpcId']
+                if options['open_firewall']:
+                    cidrs = ['0.0.0.0/0']
+                    if any(a.get('Ipv6CidrBlockState', {}).get('State') == 'associated'
+                           for a in subnet.get('Ipv6CidrBlockAssociationSet', [])):
+                        cidrs.append('::/0')
+                    payload['open_cidrs'] = cidrs
             else:
                 groups = api.describe_security_groups(GroupIds=args.get('SecurityGroupIds', []))['SecurityGroups']
                 if not args.get('SecurityGroupIds') or any(g['VpcId'] != subnet['VpcId'] for g in groups):
@@ -176,6 +255,15 @@ class Jobs:
                 args['NetworkInterfaces'] = [{'DeviceIndex': 0, 'SubnetId': args.pop('SubnetId'),
                                              'Groups': args.pop('SecurityGroupIds'), 'AssociatePublicIpAddress': options['public_ip']}]
             inherited_tags = {t['Key']:t['Value'] for spec in data.get('TagSpecifications',[]) if spec['ResourceType']=='instance' for t in spec.get('Tags',[]) if t['Key'] not in ('awscc-task','awscc-created-at')} if options['launch_template_id'] else {}
+            payload['launch_summary'] = {
+                'AMI':args['ImageId'], '实例规格':args['InstanceType'], '子网':args['NetworkInterfaces'][0].get('SubnetId'),
+                '密钥对':options['key_pair_name'] or args.get('KeyName') or '未指定',
+                '磁盘':args.get('BlockDeviceMappings') or '沿用镜像',
+                '安全组':('面板专用组' if rules or options['open_firewall'] else args['NetworkInterfaces'][0].get('Groups',[])),
+                '启动模板': (options['launch_template_id']+' v'+options['launch_template_version']) if options['launch_template_id'] else '参数表单',
+                'UserData': '沿用模板' if options['inherit_user_data'] else '面板初始化',
+                '每次开机脚本 SHA256':payload.get('expected_boot_version','未配置'),
+            }
             tags = inherited_tags | options['tags'] | {'Name': target['instance'], 'awscc-created-at': stamp()}
             if any(k.lower().startswith('aws:') for k in tags):
                 raise HTTPException(400, 'Reserved AWS tag prefix')
@@ -186,7 +274,10 @@ class Jobs:
                 # Keep the template's network interface, overriding only its groups when requested.
                 args = {k: args[k] for k in ('MinCount','MaxCount','UserData','MetadataOptions','TagSpecifications')} | {
                     'LaunchTemplate': {'LaunchTemplateId': options['launch_template_id'], 'Version': options['launch_template_version']}}
-                if rules:
+                if options['inherit_user_data']:
+                    args.pop('UserData')
+                payload['template_userdata'] = '沿用固定版本' if options['inherit_user_data'] else '由本次初始化替换'
+                if rules or options['open_firewall']:
                     args['NetworkInterfaces'] = interfaces
                 args['TagSpecifications'] += [spec for spec in data.get('TagSpecifications',[]) if spec['ResourceType']!='instance']
                 if options['key_pair_name']:
@@ -205,7 +296,7 @@ class Jobs:
         physical = [(x['kind'],)+tuple(x['target'][k] for k in ('partition','account_id','region','service','instance')) for x in prepared]
         if len(set(physical)) != len(physical):
             raise HTTPException(400, 'Duplicate resource operation, including aliases of the same AWS account')
-        fingerprint = hashlib.sha256(encode(request.model_dump(exclude={'confirm', 'preview_id'})).encode()).hexdigest()
+        fingerprint = request_fingerprint(request)
         identifier = str(uuid4())
         payload = {'fingerprint': fingerprint, 'items': prepared, 'expires': time.time()+900, 'actor': actor}
         with self.web.db() as c:
@@ -213,13 +304,17 @@ class Jobs:
                       self.web.vault().encrypt(encode(payload).encode()), stamp(), stamp()))
         return {'preview_id': identifier, 'items': [{'kind': x['kind'], 'target': x['target'],
                     'before': x.get('before'), 'estimate_usd_month': x.get('estimate_usd_month'),
-                    'ssh_policy': x.get('ssh_policy'), 'firewall_rules': x.get('firewall_rules', [])} for x in prepared],
+                    'ssh_policy': None if x.get('options', {}).get('inherit_user_data') else x.get('ssh_policy'),
+                    'template_userdata': x.get('template_userdata'), 'open_cidrs': x.get('open_cidrs', []),
+                    'quota_check': x.get('quota_check'),
+                    'launch_summary': x.get('launch_summary'),
+                    'firewall_rules': x.get('firewall_rules', [])} for x in prepared],
                 'confirmation': 'DELETE' if any(x.kind == 'delete' for x in request.items) else 'EXECUTE',
                 'note': 'EC2 price is not estimated. Retained disks and IPs may continue to incur charges.'}
 
     def submit(self, request, actor):
         w = self.web
-        fingerprint = hashlib.sha256(encode(request.model_dump(exclude={'confirm', 'preview_id'})).encode()).hexdigest()
+        fingerprint = request_fingerprint(request)
         with w.db() as c:
             old = c.execute('SELECT id,fingerprint FROM v2_jobs WHERE request_key=?', (request.request_key,)).fetchone()
         if old:
@@ -303,7 +398,7 @@ class Jobs:
         with self.web.db() as c:
             c.execute("""UPDATE v2_items SET status='verifying',lease_until=NULL,
                 attempted_at=CASE WHEN kind='rotate_ip' AND status='unknown' THEN ? ELSE attempted_at END WHERE job_id=?
-                AND status IN ('submitted','unknown') AND kind NOT IN ('script','bootstrap_verify')
+                AND status IN ('submitted','unknown') AND kind NOT IN ('script','bind_key','boot_retry') AND (kind!='bootstrap_verify' OR json_extract(target,'$.service')='ec2')
                 AND (? IS NULL OR json_extract(target,'$.profile')=?)""", (stamp(), identifier, profile, profile))
         self.web.audit(actor, 'task', profile=profile or '', resource=identifier, operation='verify')
         return self.detail(identifier, profile)
@@ -318,7 +413,7 @@ class Jobs:
             row = c.execute("""SELECT i.* FROM v2_items i JOIN v2_jobs j ON j.id=i.job_id
                 WHERE i.status IN ('queued','submitted','verifying') AND (i.lease_until IS NULL OR i.lease_until<?)
                 AND NOT EXISTS (SELECT 1 FROM v2_items previous
-                  WHERE (previous.job_id=i.job_id OR i.kind='rotate_ip' OR previous.kind='rotate_ip')
+                  WHERE (previous.job_id=i.job_id OR i.kind IN ('rotate_ip','firewall','boot_retry') OR previous.kind IN ('rotate_ip','firewall','boot_retry'))
                   AND (previous.rowid<i.rowid OR (previous.id<>i.id AND previous.lease_owner IS NOT NULL AND previous.lease_until>?))
                   AND previous.status NOT IN ('succeeded','failed','unknown','canceled','archived')
                   AND json_extract(previous.target,'$.account_id')=json_extract(i.target,'$.account_id')
@@ -336,9 +431,10 @@ class Jobs:
                     self.summarize(c, job['id'])
                 return False
             row = dict(row)
+            row['attempted_at'] = row['attempted_at'] or stamp()
             checking = row['status'] != 'queued'
             c.execute('UPDATE v2_items SET status=?,lease_until=?,lease_owner=?,attempted_at=COALESCE(attempted_at,?),updated_at=? WHERE id=?',
-                      ('verifying' if checking else 'running', time.time()+1900, owner, stamp(), stamp(), row['id']))
+                      ('verifying' if checking else 'running', time.time()+1900, owner, row['attempted_at'], stamp(), row['id']))
             c.execute("UPDATE v2_jobs SET status='running',updated_at=? WHERE id=?", (stamp(), row['job_id']))
         payload = json.loads(w.vault().decrypt(row['payload']))
         target, kind, result, status, error = payload['target'], row['kind'], json.loads(row['result']), 'submitted', ''
@@ -346,7 +442,9 @@ class Jobs:
             resources.assert_identity(w, target)
             if payload.get('prepare_error'):
                 raise HTTPException(400, payload['prepare_error'])
-            if kind == 'rotate_ip':
+            if kind in ('bootstrap_verify','boot_retry') and target['service'] == 'ec2':
+                status,result = boot_records.verify(w,target,row,payload,result)
+            elif kind == 'rotate_ip':
                 if checking:
                     api = w.mutation_client(target['profile'], target['service'], target['region'])
                     def send(method, **kwargs):
@@ -366,9 +464,12 @@ class Jobs:
                 api = w.mutation_client(target['profile'], target['service'], target['region'])
                 if kind == 'create':
                     if target['service'] == 'ec2':
-                        if payload.get('firewall_rules'):
+                        if payload.get('firewall_rules') or payload.get('open_cidrs'):
                             read_api = w.client(target['profile'], 'ec2', target['region'])
-                            group_id = firewall.ec2_group(read_api, api, payload['firewall_vpc_id'], payload['firewall_rules'])
+                            if payload.get('open_cidrs'):
+                                group_id = firewall.open_group(read_api, api, payload['firewall_vpc_id'], payload['open_cidrs'])
+                            else:
+                                group_id = firewall.ec2_group(read_api, api, payload['firewall_vpc_id'], payload['firewall_rules'])
                             payload['aws_args']['NetworkInterfaces'][0]['Groups'] = [group_id]
                             result.update(firewall_group_id=group_id, firewall_status='applied')
                         for tag in payload['aws_args']['TagSpecifications'][0]['Tags']:
@@ -383,13 +484,29 @@ class Jobs:
                     current = resources.observe(w, target)
                     if current['generation'] != target['generation']:
                         raise HTTPException(409, 'Instance generation changed')
-                    if kind in ('script', 'bootstrap_verify'):
+                    if payload.get('before',{}).get('live_test_run') != current.get('live_test_run'):
+                        raise HTTPException(409,'实例的联调归属标签已变化，请重新预览')
+                    if kind == 'firewall':
+                        read = w.client(target['profile'],'ec2',target['region'])
+                        net = firewall.interface_state(read,target['instance'],payload['interface_id'])
+                        if net != payload['before']['interface']:
+                            raise HTTPException(409,'网卡关联已变化，请重新预览')
+                        groups = payload['options']['security_group_ids']
+                        if payload.get('open_cidrs'):
+                            groups = [firewall.open_group(read,api,net['vpc'],net['cidrs'])]
+                        else:
+                            firewall.validate_groups(read,groups,net['vpc'])
+                        result.update(original_groups=net['groups'],target_groups=sorted(groups),interface_id=net['id'])
+                        mutate(api,'modify_network_interface_attribute',target,NetworkInterfaceId=net['id'],Groups=groups)
+                    elif kind in ('script', 'bootstrap_verify','bind_key'):
                         with SSH_SLOTS:
                             execution = ssh.execute(w, target, payload['connection'], payload['script'])
                         payload['execution'] = execution
                         result = {'exit_code': execution['exit_code'], 'output_available': True}
                         status = 'succeeded' if execution['exit_code'] == 0 else 'failed'
                     elif target['service'] == 'ec2':
+                        if kind=='delete':
+                            result['retained_resources_at_preview'] = payload['before'].get('retained_resources',{})
                         fn = {'delete': 'terminate_instances', 'start': 'start_instances', 'stop': 'stop_instances', 'reboot': 'reboot_instances'}[kind]
                         mutate(api, fn, target, InstanceIds=[target['instance']])
                     else:
@@ -419,6 +536,12 @@ class Jobs:
 
     def check(self, row, payload, result):
         target = dict(payload['target'])
+        if row['kind']=='firewall':
+            api = self.web.client(target['profile'],'ec2',target['region'])
+            net = firewall.interface_state(api,target['instance'],payload['interface_id'])
+            if result.get('target_groups') == net['groups']:
+                return 'succeeded',result | {'verified_at': stamp()}
+            return ('unknown' if time.time()-datetime.fromisoformat(row['attempted_at']).timestamp()>120 else 'verifying'),result
         if row['kind'] == 'create' and target['service'] == 'ec2':
             if not result.get('instance_id'):
                 api = self.web.client(target['profile'], 'ec2', target['region'])
@@ -430,6 +553,13 @@ class Jobs:
                 result['instance_id'] = found[0]['InstanceId']
             target['instance'] = result['instance_id']
         current = resources.observe(self.web, target)
+        if payload.get('expected_boot_version') and row['kind'] in ('create','start','reboot') and current['state']=='running':
+            if row['kind']=='create':
+                with self.web.db() as c:
+                    c.execute('INSERT OR REPLACE INTO boot_versions VALUES(?,?)',
+                              (boot_records.resource_key(target),payload['expected_boot_version']))
+            result['state'] = current['state']
+            return boot_records.verify(self.web,target,row,payload,result)
         if row['kind'] == 'create' and target['service'] == 'lightsail':
             read_api = self.web.client(target['profile'], 'lightsail', target['region'])
             x = read_api.get_instance(instanceName=target['instance'])['instance']

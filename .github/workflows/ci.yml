@@ -17,7 +17,41 @@ jobs:
       - run: npm ci && npm run typecheck && npm run build
         working-directory: frontend
       - run: python -m pytest -q
-      - run: bash -n deploy/install.sh deploy/awscc setup.sh
+      - run: bash tests/boot-cycle-smoke.sh
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - run: python tests/browser_smoke.py
+      - name: Smoke test packaged Web and both workers
+        run: |
+          cp .env.example .env
+          sed -i 's/^APP_PASSWORD=.*/APP_PASSWORD=ci-only-ephemeral-password/; s/^COOKIE_SECURE=.*/COOKIE_SECURE=false/' .env
+          trap 'docker compose down' EXIT
+          docker compose up -d --build
+          python - <<'PY'
+          import time
+          import httpx
+          with httpx.Client(base_url='http://127.0.0.1:8000') as client:
+              for _ in range(60):
+                  try:
+                      if client.get('/').is_success:
+                          client.post('/api/login',json={'password':'ci-only-ephemeral-password'}).raise_for_status()
+                          health=client.get('/api/health').json()
+                          if {'monitor','tasks'} <= {r['name'] for r in health['workers']}:
+                              break
+                  except httpx.HTTPError:
+                      pass
+                  time.sleep(2)
+              else:
+                  raise SystemExit('Web and worker heartbeat checks did not converge')
+          PY
+      - name: Smoke test native install and backup
+        run: |
+          sudo bash deploy/install.sh --user "$(id -un)"
+          curl --retry 10 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8000/ -o /tmp/awscc-packaged-index.html
+          cmp /tmp/awscc-packaged-index.html static/app/index.html
+          systemctl is-active awscc-web.service awscc-worker.service awscc-task-worker.service
+          sudo awscc backup
+          sudo awscc stop
+      - run: for script in deploy/install.sh deploy/awscc setup.sh controlplane/*.sh; do bash -n "$script" || exit 1; done
       - uses: actions/upload-artifact@v4
         with:
           name: console

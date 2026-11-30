@@ -8,6 +8,16 @@ from fastapi import HTTPException
 from .resources import observe
 
 
+def private_key(value):
+    import paramiko
+    for cls in (paramiko.Ed25519Key,paramiko.RSAKey,paramiko.ECDSAKey):
+        try:
+            return cls.from_private_key(io.StringIO(value))
+        except (paramiko.SSHException, ValueError):
+            continue
+    raise HTTPException(400,'Unsupported private key or encrypted key without passphrase')
+
+
 def execute(web, target, connection, script):
     import paramiko
     host = observe(web, target)[connection['address']]
@@ -30,14 +40,7 @@ def execute(web, target, connection, script):
     client.set_missing_host_key_policy(PinnedPolicy())
     key = None
     if connection.get('private_key'):
-        for cls in (paramiko.Ed25519Key, paramiko.RSAKey, paramiko.ECDSAKey):
-            try:
-                key = cls.from_private_key(io.StringIO(connection['private_key']))
-                break
-            except (paramiko.SSHException, ValueError):
-                pass
-        if key is None:
-            raise HTTPException(400, 'Unsupported private key or encrypted key without passphrase')
+        key = private_key(connection['private_key'])
     try:
         client.connect(str(address), port=connection['port'], username=connection['username'],
                        pkey=key, password=connection.get('password') or None,

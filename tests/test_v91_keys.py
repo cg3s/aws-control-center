@@ -93,3 +93,20 @@ def test_refuse_removal_with_monitor(env,monkeypatch):
     with app.db() as db:
         db.execute("INSERT INTO v2_documents VALUES('test-rule','rule','test',1,?,'now','now')", (app.vault().encrypt(b'{\"targets\":[{\"profile\":\"prod1\"}]}'),))
     assert client.delete('/api/key-accounts/prod1',headers=headers).status_code==409
+
+
+def test_rotation_is_atomic_and_pinned_to_account(env, monkeypatch):
+    web, client, headers, _ = env
+    stub_sts(web, monkeypatch)
+    payload = {'alias':'test1', 'access_key_id':'AKIA'+'A'*16, 'secret_access_key':'b'*40}
+    wrong = dict(payload, expected_account_id='000000000000')
+    assert client.post('/api/key-accounts', json=wrong, headers=headers).status_code == 409
+    assert client.post('/api/key-accounts', json=payload, headers=headers).is_success
+    path = '/api/key-accounts/test1'
+    with web.db() as c:
+        before = c.execute('SELECT secret_encrypted FROM key_accounts').fetchone()[0]
+    assert client.put(path, json=wrong, headers=headers).status_code == 409
+    with web.db() as c:
+        assert before == c.execute('SELECT secret_encrypted FROM key_accounts').fetchone()[0]
+    assert client.put(path, json=payload, headers=headers).is_success
+    assert client.get('/api/key-accounts').json()['items'][0]['verified_at']

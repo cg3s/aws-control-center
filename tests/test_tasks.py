@@ -25,6 +25,25 @@ def ready(web, identifier):
         c.execute('UPDATE v2_items SET lease_until=NULL WHERE job_id=?', (identifier,))
 
 
+def test_ssm_boot_verification_records_real_exit_code(control):
+    web,c,h,aws = control
+    task = enqueue(web, request('bootstrap_verify','ec2'))
+    aws.send_command.return_value = {'Command':{'CommandId':'cmd-1'}}
+    web.control_jobs.run_once()
+    assert web.control_jobs.detail(task['id'])['items'][0]['result']['ssm_command']=='cmd-1'
+    ready(web,task['id'])
+    boot_id = '12345678-1234-1234-1234-123456789012'
+    version = '4'*64
+    aws.get_command_invocation.return_value = {'Status':'Failed','ResponseCode':42,'StandardOutputContent':
+        f'boot_id={boot_id} version={version} boot_time=1000\nstatus=failed instance_id=i-0123456789abcdef0\n'
+        'started_at=2026-01-01T00:00:00Z ended_at=2026-01-01T00:00:01Z exit_code=42\n'}
+    web.control_jobs.run_once()
+    result = web.control_jobs.detail(task['id'])['items'][0]
+    assert result['status']=='failed' and result['result']['exit_code']==42
+    rows = c.get('/api/boot-records?profile=default&region=us-east-1&instance=i-0123456789abcdef0').json()['items']
+    assert len(rows)==1 and rows[0]['boot_id']==boot_id
+
+
 def test_preview_confirmation_idempotency_and_eventual_state(control):
     web, c, h, aws = control
     data = request()

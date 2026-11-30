@@ -7,7 +7,7 @@
 | 账户绑定与区域配额 | 真实账户通过 STS 校验，可读取创建时间并发现 34 个区域。两个区域的标准按需 vCPU 快照与独立 GetServiceQuota 调用一致。模拟测试覆盖分页、仅默认值、零配额、权限失败后保留过期缓存、别名隔离、分区端点选择 | 69 个扫描项中 67 项已有成功快照。巴林区域的 EC2 和 VPC 配额读取超时，AWS Health Dashboard 将该区域标为服务中断。后台保留错误并重试。[AWS 巴林区域事件](https://health.aws.amazon.com/health/status?eventID=arn%3Aaws%3Ahealth%3Aus-east-2%3A%3Aevent%2FMULTIPLE_SERVICES%2FAWS_MULTIPLE_SERVICES_OPERATIONAL_ISSUE%2FAWS_MULTIPLE_SERVICES_OPERATIONAL_ISSUE_67084_0A6A325AD2F) |
 | EC2、Lightsail 与启动脚本 | Ubuntu 和 Amazon Linux EC2 均通过实际创建、首次脚本、重启、停机后启动及清理验收。另在临时 Ubuntu EC2 验证了三种 root SSH 策略以及通过 SSM 读取系统防火墙。Lightsail 通过实际创建、首启脚本、SSH 登录和删除验收。测试子网的主路由表和网络 ACL 已经由 AWS API 核实。独立 AWS 回查确认演练专用组与根盘均已清除，共享组保留。模拟回归覆盖 SSM 公钥任务、创建失败或回执丢失后的清理、归属不符、网卡依赖，以及系统防火墙读取延迟和管理通道不可用 | — |
 | 流量费用 | 真实账户同步当前及上一账期。按成员账户、区域、服务和 AWS 用量类型独立查询当月一项 Lightsail 超额，与每日数据累加的费用和数量完全一致。模拟回归覆盖报价、重叠进程投递去重、Telegram 429 的等待时间和页面失败状态。联调机的 Telegram HTTPS 端点可达 | 按要求由人工在测试频道验证 Telegram 实际投递 |
-| 发布与恢复 | 当前版本通过 128 项 Python 回归、前端构建、Linux 开机执行器及公钥落盘测试。浏览器烟测覆盖六个侧栏入口、实例详情的网络、SSH 密钥和开机记录标签、顶部账户切换与迟到响应、模板 UserData 两种预览、专用安全组登记、创建任务跳转和费用空状态。SQLite 副本验证了备份恢复、幂等迁移及续跑旧任务。前一版本的两套发布清单分装后的三进程冷启动均通过，首页和静态资源一致。提交 `c507453` 的 Compose 和原生 systemd 安装与备份烟测通过。[GitHub Actions 验收记录](https://github.com/cg3s/aws-control-center/actions/runs/46352534853) | 最新本地修订的 Compose 和系统级安装等待下一次仓库 CI 复验 |
+| 发布与恢复 | 当前版本通过 130 项 Python 回归、前端构建、Linux 开机执行器及公钥落盘测试。浏览器烟测覆盖六个侧栏入口、实例操作菜单、网络、SSH 密钥与开机记录标签、账户切换与迟到响应、模板 UserData 两种预览、专用安全组登记、创建任务跳转和费用空状态。SQLite 副本验证了备份恢复、幂等迁移及续跑旧任务。两套发布清单分装后的三进程冷启动均通过，首页和静态资源一致。暂停期间缓存仍可查看，已提交的创建仍可核验，清理继续执行。Linux 子进程验证了 SIGTERM 后完成当前操作并退出。提交 `c507453` 的 Compose 和原生 systemd 安装与备份烟测通过。[GitHub Actions 验收记录](https://github.com/cg3s/aws-control-center/actions/runs/46352534853) | 最新本地提交的实际 Compose 和系统级安装待仓库 CI 复验 |
 
 ## 复现
 

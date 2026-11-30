@@ -5,9 +5,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Event
-from controlplane import store
+import pytest
+from botocore.exceptions import ClientError
+from fastapi import HTTPException
+from controlplane import billing, quotas, resources, store
 from controlplane.jobs import encode,request_fingerprint
-from test_tasks import request
+from test_tasks import enqueue, ready, request
 
 
 def test_wal_setup_retries_while_another_connection_holds_a_rollback_journal_reader(tmp_path):
@@ -32,6 +35,53 @@ def test_wal_setup_retries_while_another_connection_holds_a_rollback_journal_rea
         finally:
             reader.rollback()
         assert operation.result(timeout=3)=='wal'
+
+
+def test_rollout_pauses_keep_cached_reads_available(control,monkeypatch):
+    web, client, headers, aws = control
+    month = '2026-11'
+    assert client.post('/api/account-health/refresh?profile=default',headers=headers).is_success
+    assert client.post(f'/api/billing/sync?profile=default&month={month}',headers=headers).is_success
+    monkeypatch.setattr(web,'PAUSE_QUOTA_SCANS',True)
+    monkeypatch.setattr(web,'PAUSE_BILLING_SYNC',True)
+    assert client.post('/api/account-health/refresh?profile=default',headers=headers).status_code == 503
+    assert client.post(f'/api/billing/sync?profile=default&month={month}',headers=headers).status_code == 503
+    assert not quotas.scan_one(web) and not billing.sync_one(web)
+    assert client.get('/api/account-health?profile=default').json()['items']
+    assert client.get(f'/api/billing/transfers?profile=default&month={month}').json()['pending']
+    assert client.get('/api/health').json()['rollout_pauses'] == {'quotas':True,'billing':True,'creation':False}
+    aws.describe_regions.assert_not_called()
+    aws.get_cost_and_usage.assert_not_called()
+
+
+def test_creation_pause_blocks_queued_launch_but_not_verification_or_delete(control,monkeypatch):
+    web, _, _, aws = control
+    monkeypatch.setattr(resources,'catalog',lambda *args:{
+        'bundles':[{'id':'micro','price_usd_per_month':5}], 'blueprints':[{'id':'debian'}], 'zones':['us-east-1a'],
+    })
+    aws.get_instance.side_effect = ClientError({'Error':{'Code':'NotFoundException'}},'GetInstance')
+    launch = request('create',bundle_id='micro',blueprint_id='debian')
+    submitted = enqueue(web,launch)
+    assert web.control_jobs.run_once()
+    launch.items[0].target.instance = 'queued-node'
+    launch.request_key = 'another-launch'
+    pending = enqueue(web,launch)
+    monkeypatch.setattr(web,'PAUSE_INSTANCE_CREATION',True)
+    with pytest.raises(HTTPException,match='实例创建已暂停'):
+        web.control_jobs.preview(launch,'tester')
+    aws.get_instance.side_effect = None
+    aws.get_instance.return_value = {'instance':{'name':'node','state':{'name':'running'},
+        'tags':aws.create_instances.call_args.kwargs['tags']}}
+    ready(web,submitted['id'])
+    assert web.control_jobs.run_once()
+    assert web.control_jobs.detail(submitted['id'])['status'] == 'succeeded'
+    assert web.control_jobs.detail(pending['id'])['status'] == 'queued'
+    remove = request('delete')
+    remove.request_key = 'cleanup-test'
+    enqueue(web,remove)
+    assert web.control_jobs.run_once()
+    aws.delete_instance.assert_called_once_with(instanceName='node')
+    assert aws.create_instances.call_count == 1
 
 
 def test_restore_pre_upgrade_database_and_resume_task(control,tmp_path,monkeypatch):

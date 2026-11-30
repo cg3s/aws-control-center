@@ -28,6 +28,9 @@ from controlplane.resources import enabled_profiles
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv('DATA_DIR', str(ROOT / 'data')))
 LIVE_TEST = os.getenv('AWSCC_LIVE_TEST', '').lower() == 'true'
+PAUSE_QUOTA_SCANS = os.getenv('AWSCC_PAUSE_QUOTA_SCANS', '').lower() == 'true'
+PAUSE_BILLING_SYNC = os.getenv('AWSCC_PAUSE_BILLING_SYNC', '').lower() == 'true'
+PAUSE_INSTANCE_CREATION = os.getenv('AWSCC_PAUSE_INSTANCE_CREATION', '').lower() == 'true'
 if LIVE_TEST:
     DATA_DIR = DATA_DIR / 'live-test'
 DATA_DIR.mkdir(parents=True, exist_ok=True)

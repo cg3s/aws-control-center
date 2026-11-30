@@ -86,7 +86,9 @@ sudo awscc upgrade /path/to/aws-control-center
 | 可选网络、密钥和 SSM | `ec2:CreateSecurityGroup`、`AuthorizeSecurityGroupIngress`、`AuthorizeSecurityGroupEgress`、`ModifyNetworkInterfaceAttribute`、`ImportKeyPair`。清理演练专用组需要 `ec2:DescribeNetworkInterfaces` 和 `ec2:DeleteSecurityGroup`，写权限可用 `awscc-live-run` 资源标签收窄。网络检查使用 `ec2:DescribeRouteTables` 和 `ec2:DescribeNetworkAcls`。公开镜像目录使用 `ssm:GetParameters`。SSM 核验和公钥绑定使用 `ssm:SendCommand`、`ssm:GetCommandInvocation`，诊断还使用 `ssm:DescribeInstanceInformation`。SendCommand 限定到允许管理的实例和所需文档 |
 | 成本 | AWS Billing 中启用 Cost Explorer 并提供 `ce:GetCostAndUsage`、`ce:GetDimensionValues`。页面显示查询错误和上次同步时间。上传 CUR 时只导入账期和账户匹配的传输行 |
 
-升级时停止领取新任务，用 SQLite 在线备份或在三个进程停止后一起备份控制库、指标库和凭据密钥。先在副本启动新版本，验证旧模板与未完成任务，再重启实际部署。需要回退时，先用 ClientToken、实例 ID 与任务标签核对升级后产生的资源，再恢复对应数据库和密钥。Linux 执行器的离线回归可用 `bash tests/boot-cycle-smoke.sh` 验证。
+升级时先正常停止任务进程。它收到停止信号后会完成已经领取的操作，并停止领取下一条任务。用 SQLite 在线备份，或在三个进程停止后备份控制库、指标库和凭据密钥。先在副本启动新版本，验证旧模板与未完成任务，再重启实际部署。需要回退时，先用 ClientToken、实例 ID 与任务标签核对升级后产生的资源，再恢复对应数据库和密钥。Linux 执行器的离线回归可用 `bash tests/boot-cycle-smoke.sh` 验证。
+
+遇到发布异常时，可将 `AWSCC_PAUSE_QUOTA_SCANS`、`AWSCC_PAUSE_BILLING_SYNC`、`AWSCC_PAUSE_INSTANCE_CREATION` 分别设为 `true` 来暂停相应功能。保持 Web 和两个工作进程的配置一致，重启后在 `GET /api/health` 的 `rollout_pauses` 查看状态。历史账单和配额快照仍可查看，已提交的创建仍可核验和清理。恢复创建前先检查暂停期间积压的创建任务。
 
 1. 在“AWS 账户”添加凭据并激活所需账户。控制台各业务页随当前账户切换，后台清单更新后即可查看资源。
 2. 在创建页选择区域与服务，填写配置、模板或脚本。

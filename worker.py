@@ -19,10 +19,11 @@ def telegram(message):
 def run_once():
     from controlplane.live_runs import expire
     expire(web)
-    month = datetime.now(timezone.utc).strftime('%Y-%m')
-    with web.db() as c:
-        c.execute('''INSERT OR IGNORE INTO billing_reports(profile,month,next_at)
-                     SELECT DISTINCT profile,?,0 FROM billing_rules''', (month,))
+    if not web.PAUSE_BILLING_SYNC:
+        month = datetime.now(timezone.utc).strftime('%Y-%m')
+        with web.db() as c:
+            c.execute('''INSERT OR IGNORE INTO billing_reports(profile,month,next_at)
+                         SELECT DISTINCT profile,?,0 FROM billing_rules''', (month,))
     from controlplane.history import import_monitors
     import_monitors(web)
     with web.db() as c:

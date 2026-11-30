@@ -35,6 +35,8 @@ def snapshot(web, profile):
 
 
 def refresh(web, profile, region='', service=''):
+    if web.PAUSE_QUOTA_SCANS:
+        raise HTTPException(503, '配额扫描已暂停，可查看上次扫描结果')
     if profile not in enabled_profiles(web):
         raise HTTPException(400, '请选择已启用的账户')
     with web.db() as c:
@@ -120,6 +122,8 @@ def discover(web, profile, previous):
 
 def scan_one(web):
     """One scan thread per monitor process. A lease allows recovery after restart."""
+    if web.PAUSE_QUOTA_SCANS:
+        return False
     now = time.time()
     with web.db() as c:
         c.execute('BEGIN IMMEDIATE')

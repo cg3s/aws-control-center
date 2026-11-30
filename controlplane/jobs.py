@@ -60,6 +60,8 @@ class Jobs:
 
     def prepare(self, item, *, live_group=None):
         w, target = self.web, item.target.model_dump()
+        if w.PAUSE_INSTANCE_CREATION and item.kind == 'create':
+            raise HTTPException(503,'实例创建已暂停')
         w.valid_profile(target['profile'])
         if target['profile'] not in resources.enabled_profiles(w):
             raise HTTPException(409, 'AWS account is disabled')
@@ -362,6 +364,8 @@ class Jobs:
                 if old['fingerprint'] != fingerprint:
                     raise HTTPException(409, 'Idempotency key belongs to another task')
                 return self.detail(old['id'])
+            if w.PAUSE_INSTANCE_CREATION and any(item['kind'] == 'create' for item in items):
+                raise HTTPException(503,'实例创建已暂停')
             live_runs.validate_submission(c,request_key,items)
             if c.execute("SELECT COUNT(*) FROM v2_items WHERE status='queued'").fetchone()[0] + len(items) > 1000:
                 raise HTTPException(429, 'Task queue is full')
@@ -450,7 +454,8 @@ class Jobs:
                 AND NOT (j.actor='automation' AND EXISTS (SELECT 1 FROM app_settings WHERE name='automation_paused' AND value='true'))
                 AND NOT (j.actor='automation' AND EXISTS (SELECT 1 FROM v2_events e LEFT JOIN v2_rule_flags f ON f.rule_id=e.rule_id
                     WHERE j.request_key='event-'||e.id AND COALESCE(f.enabled,0)=0))
-                ORDER BY j.updated_at,i.updated_at,i.rowid LIMIT 1""", (now, now)).fetchone()
+                AND NOT (? AND i.kind='create' AND i.status='queued')
+                ORDER BY j.updated_at,i.updated_at,i.rowid LIMIT 1""", (now, now, w.PAUSE_INSTANCE_CREATION)).fetchone()
             if not row:
                 for job in c.execute("SELECT id FROM v2_jobs WHERE status IN ('queued','running')").fetchall():
                     self.summarize(c, job['id'])

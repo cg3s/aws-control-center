@@ -146,6 +146,8 @@ def evaluate(c, profile, month, report):
 
 
 def sync_one(web):
+    if web.PAUSE_BILLING_SYNC:
+        return False
     now = time.time()
     with web.db() as c:
         c.execute('BEGIN IMMEDIATE')
@@ -202,6 +204,8 @@ def register(router, web):
 
     @router.post('/billing/sync')
     def sync(profile: str, month: str):
+        if web.PAUSE_BILLING_SYNC:
+            raise HTTPException(503,'账单同步已暂停，可查看上次同步结果')
         check(profile,month)
         with web.db() as c:
             queue(c, profile, month)

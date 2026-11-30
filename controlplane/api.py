@@ -305,7 +305,8 @@ def register(web):
             for worker in workers:
                 worker['detail'] = ''
         return {'workers': workers, 'task_counts': counts, 'automation_paused': bool(paused and paused[0] == 'true'),
-                'last_success':activity}
+                'last_success':activity, 'rollout_pauses': {'quotas':web.PAUSE_QUOTA_SCANS,
+                    'billing':web.PAUSE_BILLING_SYNC, 'creation':web.PAUSE_INSTANCE_CREATION}}
 
     @router.get('/dashboard/summary')
     def dashboard(profiles: str = '', region: str = 'all', service: str = 'all'):

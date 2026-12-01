@@ -74,3 +74,28 @@ def test_instance_bound_connection_and_parameters_are_snapshotted(control):
     assert prepared['connection_version']==con['version']
     assert "export ARG='$(echo injection)'" in prepared['script']['body']
     assert 'AWSCC_INSTANCE=node' in prepared['script']['body']
+
+
+def test_lightsail_initialization_verification_reads_boot_output_over_ssh(control, monkeypatch):
+    web, client, headers, aws = control
+    saved = client.post('/api/configurations', headers=headers, json={
+        'kind': 'connection', 'name': 'lightsail-root', 'payload': connection() | {
+            'resource_key': 'aws/123456789012/us-east-1/lightsail/node',
+        },
+    })
+    assert saved.status_code == 200, saved.text
+    task = enqueue(web, request('bootstrap_verify'))
+
+    def verify_boot(web, target, credentials, script):
+        assert target['service'] == 'lightsail'
+        assert credentials['fingerprint'] == connection()['fingerprint']
+        assert 'cloud-init status --wait --long' in script['body']
+        assert 'cat "$dir/output"' in script['body']
+        return {'exit_code': 42, 'stdout': 'test boot output', 'stderr': ''}
+
+    monkeypatch.setattr(ssh, 'execute', verify_boot)
+    assert web.control_jobs.run_once()
+    finished = web.control_jobs.detail(task['id'])['items'][0]
+    assert finished['status'] == 'failed' and finished['result']['exit_code'] == 42
+    assert finished['result']['output_available']
+    aws.send_command.assert_not_called()

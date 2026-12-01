@@ -81,7 +81,9 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
         ? <Select showSearch allowClear options={catalog?.key_pairs?.map(x => ({value:x.KeyName, label:x.KeyName}))}/>
         : <Input/>}</Form.Item>
       {specific && service==='ec2' && <Button onClick={()=>setImportOpen(true)}>导入区域公钥</Button>}
-      <Form.Item name="bootstrap_id" label="初始化模板（选择后可继续修改下方设置）"><Select allowClear onChange={applyTemplate} options={templates.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))}/></Form.Item>
+      <Form.Item name="bootstrap_id" label="初始化模板（选择后可继续修改下方设置）">
+        <Select allowClear onChange={applyTemplate} options={templates.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))}/>
+      </Form.Item>
       <Form.Item name={['launch', 'username']} label="额外普通用户（可选）"><Input/></Form.Item><Form.Item name={['launch', 'ssh_public_key']} label="SSH 公钥，每行一条"><Input.TextArea rows={3}/></Form.Item>
       <Form.Item name={['launch', 'root_login']} label="root SSH 登录" extra="通过 SSH 使用 root 密码登录，请选择「允许密码」。">
         <Select onChange={value => {if (value === 'password') form.setFieldValue(['launch', 'password_auth'], true);}}
@@ -92,7 +94,10 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
         <Input.Password autoComplete="new-password"/>
       </Form.Item>
       <Form.Item name={['launch', 'password_auth']} valuePropName="checked"><Checkbox>启用 SSH 密码认证</Checkbox></Form.Item>
-      {service === 'ec2' && <Form.Item name={['launch', 'every_boot']} label="每次开机 Bash 脚本（含首次）" extra="适用于安装了 cloud-init 和 systemd 的 Linux 镜像"><Input.TextArea rows={7}/></Form.Item>}
+      <Form.Item name={['launch', 'every_boot']} label="每次开机 Bash 脚本（含首次）"
+        extra={<>适用于安装了 cloud-init 和 systemd 的 Linux 镜像。用 <code>"$AWSCC_INSTANCE_NAME"</code> 读取当前实例名称。</>}>
+        <Input.TextArea rows={7}/>
+      </Form.Item>
       <Form.Item name={['launch', 'user_data']} label="首次启动 Bash 脚本"
         extra={<>用 <code>"$AWSCC_INSTANCE_NAME"</code> 读取当前实例名称。批量创建时，每台实例读取自己的名称。</>}>
         <Input.TextArea rows={7} placeholder={'#!/bin/bash\nset -e\n'}/>

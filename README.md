@@ -73,7 +73,8 @@ sudo awscc upgrade /path/to/aws-control-center
 打开 EC2 的「详情」可分别查看网络、SSH 密钥和开机记录。网络页可核验安全组、路由表和网络 ACL，并通过 SSM 或已绑定的 SSH 连接读取 Linux 系统防火墙状态。SSH 密钥页支持通过 SSM 向指定 Linux 用户添加公钥，也支持通过已校验主机指纹的 SSH 连接维护当前用户的公钥。移除旧公钥前，先用新私钥建立并保存 SSH 连接，系统会实际用这把私钥登录后再移除指定公钥。
 
 - **账户体检**会分别展示本地绑定时间和 AWS 账户创建时间。在“AWS 账户”激活目标账户后查看区域扫描进度。后台按账户分页读取 EC2、VPC 配额，默认每六小时刷新。可以在某一区域加载其他服务并单独刷新。刷新失败时保留上次成功值，账户体检和创建预览都会标注过期缓存。缺失使用量显示“未知”。同一成员账户的费用按 Linked Account ID 筛选。
-- **EC2 创建**的每次开机脚本用于 cloud-init + systemd Linux 镜像。首次脚本成功后启动 `awscc-boot.service`，后续开机由 systemd 执行。任务通过 SSM 或已绑定 SSH 读取退出码。运行中的 EC2 可在实例列表查看开机记录、预览改组、绑定公钥。用另一把私钥验证连接后可移除旧公钥。选择全协议预设时，预览会列出双向放通的地址族。选择已有组时，预览会列出各组的入站和出站规则，规则变化后须重新预览。可单独查看网卡所在子网的路由表和网络 ACL，实例系统防火墙通过 SSH 或 SSM 核验。
+- **每次开机脚本**适用于安装了 cloud-init 和 systemd 的 EC2 和 Lightsail Linux 镜像。首次初始化成功后启动 `awscc-boot.service`，后续开机由 systemd 执行。两类启动脚本均可用 `"$AWSCC_INSTANCE_NAME"` 读取当前实例名称。EC2 通过 SSM 或已绑定的 SSH 读取退出码。Lightsail 可绑定有 root 或 sudo 权限的 SSH 连接后，使用「批量操作 → 核验初始化」读取执行结果。
+- **EC2 实例**运行时可在实例列表查看开机记录、预览改组和绑定公钥。选择全协议预设时，预览会列出双向放通的地址族。选择已有组时，预览会列出各组的入站和出站规则，规则变化后须重新预览。可单独查看网卡所在子网的路由表和网络 ACL，实例系统防火墙通过 SSH 或 SSM 核验。
 - **成本分析**支持按月同步每日流量明细，查询已填写规则的账户会在后台持续刷新。可按 AWS 账单费用设阈值，或按指定单位填写额度、单价、币种生成报价。Lightsail 套餐超额可按 AWS 的 `DataXfer-Out-Overage-Bytes` 用量类型复核。AWS 账单有延迟；更早的指标预警可在流量监控规则中设置。需要资源、单价、传输两端时可导入同账期标准 CUR CSV。[AWS Lightsail 账单用量类型](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-your-amazon-lightsail-bill.html)
 - **Telegram**在成本页设置频道和有发帖权限的 Bot，点“发送测试消息”验证投递。频道供本环境的监控与费用规则共同使用。发往真实频道前可先在开发部署配置单独频道。测试环境的环境变量为 `AWSCC_TEST_TELEGRAM_BOT_TOKEN`、`AWSCC_TEST_TELEGRAM_CHAT_ID`。
 

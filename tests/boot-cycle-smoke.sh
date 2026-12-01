@@ -7,7 +7,8 @@ trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir state
 printf 'i-0123456789abcdef0\n' > instance
-printf '%s\n' 'cat ../boot >> launches' 'test ! -e fail || exit 42' > state/every-boot.sh
+printf 'web-01\n' > state/instance-name
+printf '%s\n' 'test "$AWSCC_INSTANCE_NAME" = web-01' 'cat ../boot >> launches' 'test ! -e fail || exit 42' > state/every-boot.sh
 sed -e "s@/var/lib/awscc@$work/state@g" -e "s@/proc/sys/kernel/random/boot_id@$work/boot@g" \
     -e "s@/var/lib/cloud/data/instance-id@$work/instance@g" "$root/controlplane/boot-runner.sh" > runner
 mkdir bin

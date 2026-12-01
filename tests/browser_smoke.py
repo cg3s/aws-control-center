@@ -151,13 +151,22 @@ def main():
             dialog.get_by_role('button',name='提交任务').click()
             expect(page.get_by_role('tab',name='任务中心')).to_have_attribute('aria-selected','true')
             expect(page.get_by_text('queued',exact=True).first).to_be_visible()
+            session = page.request.get(url + '/api/session').json()
+            template = page.request.post(url + '/api/configurations', headers={'X-AWSCC-CSRF': session['csrf']}, data={
+                'kind': 'bootstrap', 'name': '混合启动脚本',
+                'payload': {'user_data': 'echo "$AWSCC_INSTANCE_NAME"', 'every_boot': 'echo recurring'},
+            })
+            assert template.ok, template.text()
             page.get_by_role('menuitem',name='实例',exact=True).click()
             page.get_by_role('button',name='新建实例').click()
             page.get_by_role('combobox',name='云服务').press('ArrowDown')
             page.get_by_text('lightsail',exact=True).last.click()
             page.get_by_label(re.compile('实例名称')).fill('lightsail-firewall-probe, lightsail-batch-probe')
-            expect(page.get_by_text('"$AWSCC_INSTANCE_NAME"', exact=True)).to_be_visible()
-            page.get_by_label('首次启动 Bash 脚本').fill('echo "$AWSCC_INSTANCE_NAME"')
+            expect(page.get_by_text('"$AWSCC_INSTANCE_NAME"', exact=True)).to_have_count(2)
+            page.get_by_label(re.compile('初始化模板')).click()
+            page.get_by_text('混合启动脚本 v1',exact=True).last.click()
+            expect(page.get_by_label('首次启动 Bash 脚本')).to_have_value('echo "$AWSCC_INSTANCE_NAME"')
+            expect(page.get_by_label('每次开机 Bash 脚本（含首次）')).to_have_value('echo recurring')
             page.get_by_label('套餐',exact=True).click()
             page.get_by_text('Micro · $5/月',exact=True).last.click()
             page.get_by_label('Linux 镜像',exact=True).click()
@@ -174,6 +183,9 @@ def main():
             page.get_by_text('全部协议',exact=True).last.click()
             with page.expect_response(lambda r:r.url.endswith('/tasks/preview')) as native_preview:
                 page.get_by_role('button',name='预览目标与配置').click()
+            for item in native_preview.value.request.post_data_json['items']:
+                assert item['options']['bootstrap_id'] == template.json()['id']
+                assert item['options']['launch']['every_boot'] == 'echo recurring'
             items = native_preview.value.json()['items']
             assert [item['target']['instance'] for item in items] == ['lightsail-firewall-probe', 'lightsail-batch-probe']
             native_rules = items[0]['lightsail_firewall']

@@ -152,8 +152,6 @@ def lightsail_shell(command):
 def render(launch: Launch, service, *, instance_name: str | None = None):
     keys = validate_launch(launch)
     lightsail = service == 'lightsail'
-    if lightsail and launch.every_boot:
-        raise HTTPException(400, '每次开机脚本需要 EC2 Linux systemd 镜像')
     variables = {
         'root_password_hash': sha512_crypt.using(rounds=100000).hash(launch.root_password) if launch.root_password else '',
         'root_keys': '\n'.join(keys) if launch.root_login != 'disabled' else '',
@@ -176,7 +174,21 @@ trap 'printf "AWSCC: Initialization failed at line %s\\n" "$LINENO" >&2' ERR
                     ' | base64 -d > /var/lib/awscc/launch.sh\nchmod 700 /var/lib/awscc/launch.sh\n' +
                     script_env + 'bash /var/lib/awscc/launch.sh\n')
         command += 'verify_root_password\ncheck_ssh_policy "$config"\n'
+    boot_files = []
     if launch.every_boot:
+        boot_files = [
+            {'path': '/var/lib/awscc/every-boot.sh', 'content': launch.every_boot.replace('\r\n', '\n'), 'permissions': '0700'},
+            {'path': '/var/lib/awscc/boot-runner.sh', 'content': BOOT_RUNNER, 'permissions': '0700'},
+            {'path': '/etc/systemd/system/awscc-boot.service', 'content': BOOT_UNIT, 'permissions': '0644'},
+        ]
+        if lightsail:
+            command += 'install -d -m 0700 /var/lib/awscc\n'
+            for file in boot_files:
+                data = base64.b64encode(file['content'].encode()).decode()
+                command += (f"printf %s {data} | base64 -d > {file['path']}\n"
+                            f"chmod {file['permissions']} {file['path']}\n")
+        if instance_name is not None:
+            command += f"printf '%s\\n' {shlex.quote(instance_name)} > /var/lib/awscc/instance-name\n"
         command += """chmod 0700 /var/lib/awscc
 systemctl daemon-reload
 systemctl enable awscc-boot.service
@@ -190,15 +202,8 @@ systemctl start --no-block awscc-boot.service
     else:
         path = '/var/lib/cloud/awscc-init.sh'
         config = {'users': ['default'], 'disable_root': launch.root_login == 'disabled',
-                  'write_files': [{'path': path, 'content': command, 'permissions': '0700'}],
+                  'write_files': [{'path': path, 'content': command, 'permissions': '0700'}, *boot_files],
                   'runcmd': [['/bin/bash', path]]}
-        if launch.every_boot:
-            for filename, body, permissions in [
-                ('/var/lib/awscc/every-boot.sh', launch.every_boot.replace('\r\n', '\n'), '0700'),
-                ('/var/lib/awscc/boot-runner.sh', BOOT_RUNNER, '0700'),
-                ('/etc/systemd/system/awscc-boot.service', BOOT_UNIT, '0644'),
-            ]:
-                config['write_files'].append({'path': filename, 'content': body, 'permissions': permissions})
         if launch.username:
             config['users'].append({'name': launch.username, 'shell': '/bin/bash',
                                     'ssh_authorized_keys': keys, 'sudo': ['ALL=(ALL) NOPASSWD:ALL']})

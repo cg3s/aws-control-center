@@ -20,6 +20,10 @@ fi
 printf '%s\n' "$instance" > "$dir/instance_id"
 date -u +%FT%TZ > "$dir/started_at"
 echo running > "$dir/status"
+if [[ -f instance-name ]]; then
+    AWSCC_INSTANCE_NAME=$(cat instance-name)
+    export AWSCC_INSTANCE_NAME
+fi
 set +e
 timeout --kill-after=10s 600s bash every-boot.sh 9>&- 2>&1 | tail -c 8192 > "$dir/output"
 code=${PIPESTATUS[0]}

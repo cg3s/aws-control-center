@@ -155,8 +155,7 @@ class Jobs:
                                                         'operation':'remove' if item.remove_key else 'add','channel':'ssh'}
                     payload['script'] = keys.bind_script(key,item.remove_key)
                 else:
-                    payload['script'] = {'body': VERIFY_BOOT if target['service'] == 'ec2' else 'cloud-init status --wait --long',
-                                         'timeout': 1000}
+                    payload['script'] = {'body': VERIFY_BOOT, 'timeout': 1000}
             if item.kind == 'delete' and target['service'] == 'ec2':
                 api = w.client(target['profile'], 'ec2', target['region'])
                 protection = api.describe_instance_attribute(InstanceId=target['instance'], Attribute='disableApiTermination')
@@ -183,7 +182,8 @@ class Jobs:
                                             initialization.model_dump(exclude={'firewall_rules'}) != Launch().model_dump(exclude={'firewall_rules'})):
             raise HTTPException(400, '沿用模板 UserData 时请清空本次 SSH 和脚本覆盖项')
         bootstrap = render(initialization, target['service'], instance_name=target['instance'])
-        if initialization.every_boot:
+        # Lightsail reads boot results through a separate SSH verification task.
+        if target['service'] == 'ec2' and initialization.every_boot:
             payload['expected_boot_version'] = hashlib.sha256(initialization.every_boot.replace('\r\n','\n').encode()).hexdigest()
         rules = [rule.model_dump() for rule in initialization.firewall_rules]
         if rules and lightsail_firewall is None:

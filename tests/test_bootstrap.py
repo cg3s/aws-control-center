@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 from controlplane.models import Launch
-from controlplane.bootstrap import lightsail_shell, render
+from controlplane.bootstrap import BOOT_RUNNER, BOOT_UNIT, lightsail_shell, render
 from passlib.hash import sha512_crypt
 
 
@@ -62,7 +62,22 @@ def test_recurring_script_installed_after_first_initialization():
     assert 'systemctl start --no-block awscc-boot.service' in init
     assert 'WantedBy=multi-user.target' in files['/etc/systemd/system/awscc-boot.service']
     with pytest.raises(HTTPException): render(Launch(every_boot='if true; then'), 'ec2')
-    with pytest.raises(HTTPException): render(launch, 'lightsail')
+
+
+def test_lightsail_installs_recurring_files_before_enabling_the_service():
+    launch = Launch(user_data='echo first', every_boot='echo "$AWSCC_INSTANCE_NAME"\r\n')
+    init = render(launch, 'lightsail', instance_name='web-01')
+    paths = ['/var/lib/awscc/every-boot.sh', '/var/lib/awscc/boot-runner.sh', '/etc/systemd/system/awscc-boot.service']
+    contents = ['echo "$AWSCC_INSTANCE_NAME"\n', BOOT_RUNNER, BOOT_UNIT]
+    last = init.index('bash /var/lib/awscc/launch.sh')
+    for path, body, mode in zip(paths, contents, ['0700', '0700', '0644']):
+        data = base64.b64encode(body.encode()).decode()
+        written = init.index(f'printf %s {data} | base64 -d > {path}\nchmod {mode} {path}')
+        assert written > last
+        last = written
+    name = init.index("printf '%s\\n' web-01 > /var/lib/awscc/instance-name")
+    assert last < name < init.index('systemctl enable awscc-boot.service')
+    assert init.index('touch /var/lib/awscc/ready') < init.index('systemctl start --no-block awscc-boot.service')
 
 
 def test_password_template_applies_auth_policy_on_launch(control, monkeypatch):
@@ -214,14 +229,17 @@ def test_bootstrap_template_edit_updates_original_and_rejects_stale_writes(contr
 
 def test_bootstrap_template_edit_preserves_prepared_task(control, monkeypatch):
     from botocore.exceptions import ClientError
-    from controlplane import resources
-    from test_tasks import request
+    from controlplane import firewall, resources
+    from test_tasks import ready, request
 
     web, client, headers, aws = control
     original_rule = {'protocol': 'tcp', 'from_port': 22, 'to_port': 22, 'cidr': '203.0.113.5/32'}
     saved = client.post('/api/configurations', headers=headers, json={
-        'kind': 'bootstrap', 'name': 'initial', 'payload': {'user_data': 'echo original', 'firewall_rules': [original_rule]},
+        'kind': 'bootstrap', 'name': 'initial', 'payload': {
+            'user_data': 'echo original', 'every_boot': 'echo recurring', 'firewall_rules': [original_rule],
+        },
     }).json()
+    assert saved['payload']['every_boot'] == 'echo recurring'
     monkeypatch.setattr(resources, 'catalog', lambda *args: {'bundles': [{'id': 'micro', 'price_usd_per_month': 5}],
                         'blueprints': [{'id': 'debian'}], 'zones': ['us-east-1a']})
     aws.get_instance.side_effect = ClientError({'Error': {'Code': 'NotFoundException'}}, 'GetInstance')
@@ -236,8 +254,21 @@ def test_bootstrap_template_edit_preserves_prepared_task(control, monkeypatch):
     assert web.control_jobs.preview(job, 'tester')['items'][0]['firewall_rules'] == [updated_rule]
 
     job.preview_id, job.confirm = preview['preview_id'], preview['confirmation']
-    web.control_jobs.submit(job, 'tester')
+    task = web.control_jobs.submit(job, 'tester')
     assert web.control_jobs.run_once()
     user_data = aws.create_instances.call_args.kwargs['userData']
     assert base64.b64encode(b'echo original').decode() in user_data
     assert base64.b64encode(b'echo updated').decode() not in user_data
+    assert base64.b64encode(b'echo recurring').decode() in user_data
+    assert 'systemctl enable awscc-boot.service' in user_data
+
+    args = aws.create_instances.call_args.kwargs
+    aws.get_instance.side_effect = None
+    aws.get_instance.return_value = {'instance': {'name': 'node', 'state': {'name': 'running'}, 'tags': args['tags']}}
+    aws.get_instance_port_states.return_value = {'portStates': firewall.lightsail_ports([original_rule])}
+    ready(web, task['id'])
+    assert web.control_jobs.run_once()
+    finished = web.control_jobs.detail(task['id'])
+    assert finished['status'] == 'succeeded'
+    assert finished['items'][0]['result']['firewall_status'] == 'applied'
+    aws.send_command.assert_not_called()

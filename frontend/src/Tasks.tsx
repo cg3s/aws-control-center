@@ -1,7 +1,8 @@
 import {useEffect, useState} from 'react';
 import {Alert, Button, Card, Checkbox, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Table, Tag} from 'antd';
-import {api, post, qs, Filters, Target, Task, Configuration} from './api';
+import {api, post, qs, Filters, Target, Task, TaskItem, Configuration} from './api';
 import {attempt, ErrorBox, taskKindLabel, useRemote, useTaskSubmission} from './shared';
+import {CompactDetails, CompactFields, CompactList, useCompactLayout} from './Responsive';
 import {ImportKey} from './InstanceAccess';
 import {FirewallFields} from './FirewallFields';
 import {defaultLightsailFirewall, legacyLightsailRules, LightsailDraft, LightsailFirewallFields, prepareLightsailFirewall} from './LightsailFirewall';
@@ -43,8 +44,8 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
       .finally(() => {if (current) setLoading(false);});
     return () => {current = false;};
   }, [filters.profile, filters.region, service, specific, reload]);
-  return <Card title="创建实例与 DIY 初始化"><Alert type="info" message="选择具体区域后加载选项。启动模板版本必须固定；root 配置适用于 Linux。"/><Space className="section"><Select aria-label="云服务" value={service} onChange={s => {setService(s); setCatalog(undefined); form.resetFields();setLightsailFirewall(defaultLightsailFirewall);}} options={['lightsail', 'ec2'].map(value => ({value, label: value}))}/><Button disabled={!specific} loading={loading} onClick={() => setReload(x => x+1)}>刷新区域选项</Button></Space><ErrorBox error={error}/>
-    <Form form={form} layout="vertical" className="section" initialValues={{open_firewall:true, disk_gib: 20, public_ip: false, launch: {root_login: 'disabled', password_auth: false}}}
+  return <Card title="创建实例与 DIY 初始化"><Alert type="info" message="选择具体区域后加载选项。启动模板版本必须固定；root 配置适用于 Linux。"/><Space wrap className="section"><Select aria-label="云服务" value={service} onChange={s => {setService(s); setCatalog(undefined); form.resetFields();setLightsailFirewall(defaultLightsailFirewall);}} options={['lightsail', 'ec2'].map(value => ({value, label: value}))}/><Button disabled={!specific} loading={loading} onClick={() => setReload(x => x+1)}>刷新区域选项</Button></Space><ErrorBox error={error}/>
+    <Form form={form} layout="vertical" scrollToFirstError className="section" initialValues={{open_firewall:true, disk_gib: 20, public_ip: false, launch: {root_login: 'disabled', password_auth: false}}}
       onFinish={(values: Values) => void attempt(async () => {
         const {names, tags_json, ...options} = values;
         options.open_firewall = service === 'ec2' && !!options.open_firewall;
@@ -60,7 +61,7 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
       <Form.Item name="names" label="实例名称（逗号或换行分隔，最多 100 台）" rules={[{required: true}]}><Input.TextArea rows={2}/></Form.Item>
       {service === 'lightsail' ? <><Form.Item name="bundle_id" label="套餐" rules={[{required: true}]}><Select options={catalog?.bundles?.map(x => ({value: x.id, label: `${x.name} · $${x.price_usd_per_month}/月`}))}/></Form.Item><Form.Item name="blueprint_id" label="Linux 镜像" rules={[{required: true}]}><Select showSearch optionFilterProp="label" options={catalog?.blueprints?.map(x => ({value: x.id, label: x.name + ' · ' + x.id}))}/></Form.Item><Form.Item name="availability_zone" label="可用区"><Select allowClear options={catalog?.zones?.map(value => ({value, label: value}))}/></Form.Item></> : <>
         <Form.Item name="open_firewall" valuePropName="checked"><Checkbox onChange={e => {if (e.target.checked) form.setFieldValue(['launch','firewall_rules'], []);}}>所有协议 · 公网入站与出站全部放通</Checkbox></Form.Item>
-        <Space><Button onClick={()=>{
+        <Space wrap><Button onClick={()=>{
           form.setFieldValue('open_firewall',false);
           form.setFieldValue(['launch','firewall_rules'],[{protocol:'tcp',from_port:22,to_port:22,cidr:''}]);
         }}>仅 SSH（填写来源 CIDR）</Button>
@@ -104,7 +105,7 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
       </Form.Item>
       {service==='lightsail' ? <LightsailFirewallFields value={lightsailFirewall} onChange={setLightsailFirewall} publicIpv4={publicIpv4}/> :
         !openFirewall && <FirewallFields name={['launch', 'firewall_rules']}/>}
-      <Button type="primary" htmlType="submit" disabled={!specific || !catalog} loading={jobs.busy}>预览目标与配置</Button>
+      <Button type="primary" htmlType="submit" className="form-submit" disabled={!specific || !catalog} loading={jobs.busy}>预览目标与配置</Button>
     </Form>{jobs.modal}<Modal open={importOpen} footer={null} destroyOnHidden title="导入区域公钥" onCancel={()=>setImportOpen(false)}>
       <ImportKey profile={filters.profile} region={filters.region} done={name=>{setImportOpen(false);form.setFieldValue('key_pair_name',name);setReload(v=>v+1);}}/>
     </Modal></Card>;
@@ -113,14 +114,40 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
 export function Tasks({profile, epoch, refresh}: {profile: string; epoch: number; refresh: () => void}) {
   const {data, error, loading} = useRemote<{items: Task[]}>('/tasks?'+qs({profile}), epoch);
   const [output, setOutput] = useState('');
-  return <><Card title="任务中心"><ErrorBox error={error}/><Table loading={loading} rowKey="id" pagination={{pageSize: 15}} dataSource={data?.items} columns={[
+  const compactLayout = useCompactLayout();
+  const actions = (x: Task) => <Space wrap>
+    <Button onClick={() => void attempt(async () => {await post('/tasks/'+x.id+'/verify?'+qs({profile})); refresh();})}>核验</Button>
+    <Button danger onClick={() => void attempt(async () => {await post('/tasks/'+x.id+'/cancel?'+qs({profile})); refresh();})}>取消未提交项</Button>
+  </Space>;
+  const targetLabel = (i: TaskItem) => `${i.target.profile}/${i.target.region}/${i.target.instance}`;
+  const result = (i: TaskItem) => <Descriptions column={1} items={Object.entries(i.result).map(([k, v]) => ({key: k,
+    label: k === 'old_ip' ? '原公网 IPv4' : k === 'new_ip' ? '新公网 IPv4' : k,
+    children: typeof v==='object' ? <pre className="detail">{JSON.stringify(v,null,2)}</pre> : String(v)}))}/>;
+  const outputButton = (i: TaskItem) => i.result.output_available ?
+    <Button onClick={() => void attempt(async () => setOutput(JSON.stringify(await api('/task-items/'+i.id+'/output?'+qs({profile})), null, 2)))}>查看输出</Button> : null;
+  return <><Card title="任务中心"><ErrorBox error={error}/>{compactLayout ?
+    <CompactList items={data?.items} pageSize={10} loading={loading} rowKey={x=>x.id} renderItem={x=><>
+      <div className="compact-row-header"><strong>{x.id}</strong><Tag>{x.status}</Tag></div>
+      <CompactFields items={[{label:'来源',value:x.actor},{label:'创建时间',value:x.created_at}]}/>
+      {actions(x)}
+      <CompactDetails label="查看任务详情">
+        {x.items.map(i=><div className="compact-task-item" key={i.id}>
+          <div className="compact-row-header"><strong>{taskKindLabel(i.kind)}</strong><Tag>{i.status}</Tag></div>
+          <p>{targetLabel(i)}</p>
+          {i.error && <ErrorBox error={i.error}/>}
+          {result(i)}
+          {outputButton(i)}
+        </div>)}
+      </CompactDetails>
+    </>}/> : <Table loading={loading} rowKey="id" pagination={{pageSize: 15}} dataSource={data?.items} columns={[
     {title: '任务', dataIndex: 'id'}, {title: '状态', dataIndex: 'status', render: v => <Tag>{v}</Tag>}, {title: '来源', dataIndex: 'actor'}, {title: '创建时间', dataIndex: 'created_at'},
-    {title: '操作', render: (_, x) => <Space><Button onClick={() => void attempt(async () => {await post('/tasks/'+x.id+'/verify?'+qs({profile})); refresh();})}>核验</Button><Button danger onClick={() => void attempt(async () => {await post('/tasks/'+x.id+'/cancel?'+qs({profile})); refresh();})}>取消未提交项</Button></Space>},
+    {title: '操作', render: (_, x) => actions(x)},
   ]} expandable={{expandedRowRender: x => <Table rowKey="id" size="small" pagination={false} dataSource={x.items} columns={[
-    {title: '操作', dataIndex: 'kind', render: taskKindLabel}, {title: '目标', render: (_, i) => `${i.target.profile}/${i.target.region}/${i.target.instance}`}, {title: '状态', dataIndex: 'status'}, {title: '错误', dataIndex: 'error'},
-    {title: '结果', render: (_, i) => <Descriptions column={1} items={Object.entries(i.result).map(([k, v]) => ({key: k,
-      label: k === 'old_ip' ? '原公网 IPv4' : k === 'new_ip' ? '新公网 IPv4' : k,
-      children: typeof v==='object' ? <pre className="detail">{JSON.stringify(v,null,2)}</pre> : String(v)}))}/>},
-    {title: '输出', render: (_, i) => i.result.output_available ? <Button onClick={() => void attempt(async () => setOutput(JSON.stringify(await api('/task-items/'+i.id+'/output?'+qs({profile})), null, 2)))}>查看输出</Button> : null},
-  ]}/>}}/></Card>{output && <Card title="脚本输出（最多各 32 KiB，可能包含脚本输出的秘密）" className="section" extra={<Button onClick={() => setOutput('')}>关闭</Button>}><pre className="detail">{output}</pre></Card>}</>;
+    {title: '操作', dataIndex: 'kind', render: taskKindLabel}, {title: '目标', render: (_, i) => targetLabel(i)}, {title: '状态', dataIndex: 'status'}, {title: '错误', dataIndex: 'error'},
+    {title: '结果', render: (_, i) => result(i)},
+    {title: '输出', render: (_, i) => outputButton(i)},
+  ]}/>}}/>}</Card>
+  {output && (compactLayout ? <Modal open title="脚本输出" footer={null} onCancel={()=>setOutput('')}>
+    <Alert type="info" message="输出最多各 32 KiB，可能包含脚本输出的秘密。"/><pre className="detail">{output}</pre>
+  </Modal> : <Card title="脚本输出（最多各 32 KiB，可能包含脚本输出的秘密）" className="section" extra={<Button onClick={() => setOutput('')}>关闭</Button>}><pre className="detail">{output}</pre></Card>)}</>;
 }

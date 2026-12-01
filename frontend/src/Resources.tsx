@@ -1,8 +1,9 @@
 import {GuestFirewall, InstanceKey, InstanceNetwork} from './InstanceAccess';
 import {useEffect, useState} from 'react';
-import {Alert, Button, Card, Descriptions, Drawer, Dropdown, Form, Input, Select, Space, Spin, Table, Tabs, Tag, message} from 'antd';
+import {Alert, Button, Card, Checkbox, Descriptions, Drawer, Dropdown, Form, Input, Select, Space, Spin, Table, Tabs, Tag, message} from 'antd';
 import {post, qs, Filters, Resource, Target, gib} from './api';
 import {ErrorBox, attempt, useRemote, useTaskSubmission} from './shared';
+import {CompactFields, CompactList, useCompactLayout} from './Responsive';
 type Traffic = {inbound: number; outbound: number; rate_mbps: number; complete: boolean; covered_buckets: number; expected_buckets: number; points: Array<{at: number; inbound: number; outbound: number}>};
 
 export function TrafficView({target, epoch = 0}: {target: Target; epoch?: number}) {
@@ -21,6 +22,7 @@ export function TrafficView({target, epoch = 0}: {target: Target; epoch?: number
 }
 
 export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: number; refresh: () => void}) {
+  const compactLayout = useCompactLayout();
   const [search, setSearch] = useState(''), [selected, setSelected] = useState<React.Key[]>([]);
   const [trafficResource, setTrafficResource] = useState<Resource>();
   const [bootTarget,setBootTarget] = useState<Resource>();
@@ -28,7 +30,8 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
   const [refreshing, setRefreshing] = useState(false);
   const [actionMenu, setActionMenu] = useState('');
   const [scriptId, setScriptId] = useState(''), [connectionId, setConnectionId] = useState(''), [parameters,setParameters] = useState('');
-  const {data, error, loading} = useRemote<{items: Resource[]; errors: unknown[]; updated_at: object}>('/resources?' + qs({profiles: filters.profile, region: filters.region, service: filters.service, search, limit: '500'}), epoch);
+  const {data, error, loading} = useRemote<{items: Resource[]; errors: unknown[]; updated_at: Record<string, string>}>('/resources?' + qs({profiles: filters.profile, region: filters.region, service: filters.service, search, limit: '500'}), epoch);
+  const updatedAt = data?.updated_at[filters.profile];
   const scripts = useRemote<{items: {id: string; name: string; version: number}[]}>('/configurations?kind=script', epoch);
   const connections = useRemote<{items: {id: string; name: string; version: number}[]}>('/configurations?'+qs({kind: 'connection', profile: filters.profile}), epoch);
   const connectionOptions = (connections.data?.items ?? []).map(x=>({value:x.id,label:`${x.name} v${x.version}`}));
@@ -53,6 +56,19 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
     {key:'rotate_ip',label:'更换公网 IP'},
     {key:'bootstrap_verify',label:'核验初始化'},
   ];
+  const selectRows = (keys: React.Key[]) => {
+    if (keys.length <= 100) setSelected(keys);
+    else message.warning('每批最多 100 台');
+  };
+  const instanceActions = (x: Resource) => <Space wrap>
+    {x.service==='ec2' && <Button size="small" onClick={()=>setBootTarget(x)}>详情</Button>}
+    <Button size="small" onClick={()=>openTraffic(x)}>流量</Button>
+    <Dropdown trigger={['click']} open={actionMenu===x.resource_key}
+      onOpenChange={open=>setActionMenu(current=>open?x.resource_key:current===x.resource_key?'':current)}
+      menu={{items:lifecycleActions([x]),onClick:({key})=>{setActionMenu('');run(key,[x]);}}}>
+      <Button size="small" disabled={jobs.busy}>更多</Button>
+    </Dropdown>
+  </Space>;
   const refreshInventory = () => void attempt(async () => {
     setRefreshing(true);
     try {
@@ -63,7 +79,7 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
     }
   });
   return <><Card title="实例管理" extra={<Button loading={refreshing} onClick={refreshInventory}>刷新 AWS 清单</Button>}>
-    <Space wrap className="filters"><Input.Search placeholder="搜索名称、IP 或标签" onSearch={setSearch} allowClear/>
+    <Space wrap className="filters resource-toolbar"><Input.Search placeholder="搜索名称、IP 或标签" onSearch={setSearch} allowClear/>
       <Dropdown trigger={['click']} disabled={!batch.length||jobs.busy} open={actionMenu==='batch'}
         onOpenChange={open=>setActionMenu(current=>open?'batch':current==='batch'?'':current)}
         menu={{items:batchActions,onClick:({key})=>{setActionMenu('');run(key);}}}>
@@ -71,20 +87,37 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
       </Dropdown>
     </Space>
     <ErrorBox error={error}/>{!!data?.errors.length && <Alert type="warning" message="部分账户或区域查询失败" description={JSON.stringify(data.errors)}/>}
-    <Table loading={loading} rowKey="resource_key" dataSource={data?.items} pagination={{pageSize: 20}} scroll={{x: 1300}}
-      rowSelection={{selectedRowKeys: selected, onChange: keys => {if (keys.length <= 100) setSelected(keys); else message.warning('每批最多 100 台');}}} columns={[
+    {compactLayout ? <CompactList key={search} items={data?.items} loading={loading} pageSize={12} rowKey={x=>x.resource_key}
+      toolbar={visible=>{
+        const keys = visible.map(x=>x.resource_key);
+        const checked = keys.filter(key=>selected.includes(key)).length;
+        return <Checkbox className="compact-select-page" checked={checked===keys.length}
+          indeterminate={checked>0 && checked<keys.length}
+          onChange={e=>selectRows(e.target.checked ? [...new Set([...selected, ...keys])] :
+            selected.filter(key=>!visible.some(x=>x.resource_key===key)))}>
+          选择本页实例
+        </Checkbox>;
+      }}
+      renderItem={x=><>
+        <div className="compact-row-header">
+          <Checkbox checked={selected.includes(x.resource_key)} aria-label={`选择 ${x.name || x.id}`}
+            onChange={e=>selectRows(e.target.checked ? [...selected, x.resource_key] :
+              selected.filter(key=>key!==x.resource_key))}/>
+          <strong>{x.name || x.id}</strong>
+          <Tag>{x.state}</Tag>
+        </div>
+        <CompactFields items={[
+          {label:'区域',value:x.region}, {label:'服务',value:x.service},
+          {label:'IP',value:x.ip || '—'}, {label:'规格',value:x.type},
+        ]}/>
+        {instanceActions(x)}
+      </>}/> : <Table loading={loading} rowKey="resource_key" dataSource={data?.items} pagination={{pageSize: 20}} scroll={{x: 1300}}
+      rowSelection={{selectedRowKeys: selected, onChange: selectRows}} columns={[
         {title: '账户', dataIndex: 'profile'}, {title: '区域', dataIndex: 'region'}, {title: '服务', dataIndex: 'service'}, {title: '实例', dataIndex: 'name'},
         {title: '状态', dataIndex: 'state', render: v => <Tag>{v}</Tag>}, {title: 'IP', dataIndex: 'ip'}, {title: '规格', dataIndex: 'type'},
-        {title: '操作', render: (_, x) => <Space>
-          {x.service==='ec2' && <Button size="small" onClick={()=>setBootTarget(x)}>详情</Button>}
-          <Button size="small" onClick={()=>openTraffic(x)}>流量</Button>
-          <Dropdown trigger={['click']} open={actionMenu===x.resource_key}
-            onOpenChange={open=>setActionMenu(current=>open?x.resource_key:current===x.resource_key?'':current)}
-            menu={{items:lifecycleActions([x]),onClick:({key})=>{setActionMenu('');run(key,[x]);}}}>
-            <Button size="small" disabled={jobs.busy}>更多</Button>
-          </Dropdown>
-        </Space>},
-      ]}/><div className="muted">清单更新时间：{JSON.stringify(data?.updated_at ?? {})}</div>
+        {title: '操作', render: (_, x) => instanceActions(x)},
+      ]}/>}<div className="inventory-updated">清单更新 {updatedAt ?
+        <time dateTime={updatedAt}>{new Date(updatedAt).toLocaleString('zh-CN', {timeZone:'UTC', hour12:false})} UTC</time> : '—'}</div>
     <details className="instance-script-tools"><summary>SSH 与脚本</summary>
       <Form layout="inline" className="section"><Form.Item label="SSH 连接"><Select style={{width: 220}} value={connectionId} onChange={setConnectionId} options={[{value:'',label:'按实例绑定自动选择'},...connectionOptions]}/></Form.Item><Form.Item label="脚本"><Select style={{width: 200}} value={scriptId || undefined} onChange={setScriptId} options={scripts.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))}/></Form.Item><Form.Item label="参数 JSON"><Input value={parameters} onChange={e=>setParameters(e.target.value)} placeholder={'{"APP_PORT":"8080"}'}/></Form.Item><Button disabled={!batch.length || !scriptId} onClick={() => run('script')}>对选中实例执行脚本</Button></Form>
     </details>

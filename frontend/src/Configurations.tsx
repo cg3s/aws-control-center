@@ -1,8 +1,9 @@
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 import {Alert, Button, Card, Checkbox, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message} from 'antd';
 import {post, api, qs, Configuration, Resource} from './api';
 import {attempt, ErrorBox, useRemote} from './shared';
 import {FirewallFields} from './FirewallFields';
+import {CompactList, useCompactLayout} from './Responsive';
 
 const bootstrapKeys = ['username', 'ssh_public_key', 'root_login', 'password_auth', 'every_boot', 'user_data', 'firewall_rules'];
 const bootstrapDefaults = {root_login: 'disabled', password_auth: false, firewall_rules: []};
@@ -70,6 +71,8 @@ function BootstrapEditor({template, close, refresh}: {template?: Configuration; 
 }
 
 export function Configurations({kind, profile, epoch, refresh}: {kind: string; profile: string; epoch: number; refresh: () => void}) {
+  const compactLayout = useCompactLayout();
+  const formStart = useRef<HTMLDivElement>(null);
   const [form] = Form.useForm(), [simulation, setSimulation] = useState('');
   const [editingTemplate, setEditingTemplate] = useState<Configuration>();
   const dynamic = Form.useWatch('dynamic', form);
@@ -81,10 +84,8 @@ export function Configurations({kind, profile, epoch, refresh}: {kind: string; p
   const initial = {enabled: true, mode: 'notify', actions: ['notify'], metric: 'total', window: '1h', threshold: 1,
     consecutive: 2, cooldown: 3600, daily_limit: 3, timezone: 'UTC', port: 22, address: 'public', timeout: 120,
     ...bootstrapDefaults};
-  return <><Card title={labels[kind]}><ErrorBox error={error}/><Table rowKey="id" dataSource={data?.items} pagination={{pageSize: 10}} columns={[
-    {title: '名称', dataIndex: 'name'}, {title: '版本', dataIndex: 'version'}, {title: 'ID', dataIndex: 'id'},
-    {title: '状态', render: (_, x) => kind === 'rule' ? <Tag>{x.payload.enabled ? '启用' : '暂停'}</Tag> : '已保存'},
-    {title: '操作', render: (_, x) => <Space wrap>
+  const status = (x: Configuration) => kind === 'rule' ? <Tag>{x.payload.enabled ? '启用' : '暂停'}</Tag> : '已保存';
+  const actions = (x: Configuration) => <Space wrap>
     {kind === 'bootstrap' && <Button onClick={() => setEditingTemplate(x)}>编辑</Button>}
     <Button onClick={() => {
       const p = {...x.payload};
@@ -93,9 +94,19 @@ export function Configurations({kind, profile, epoch, refresh}: {kind: string; p
       if(kind==='rule'&&p.selector){const selector=p.selector as {profiles:string[];region:string;service:string;tags:Record<string,string>};p.dynamic=true;p.selector_region=selector.region;p.selector_service=selector.service;[p.tag_key,p.tag_value]=Object.entries(selector.tags)[0];}
       if (kind === 'rule') p.targets = (p.targets as Array<{profile: string; region: string; service: string; instance: string}>).map(t => resources.data?.items.find(r => r.profile === t.profile && r.region === t.region && r.service === t.service && r.id === t.instance)?.resource_key).filter(Boolean);
       form.resetFields(); form.setFieldsValue({...p, name: x.name});
+      if (compactLayout) formStart.current?.scrollIntoView({block:'start'});
       message.info('已复制到表单，保存会新增版本，不改变正在执行的任务。');
-    }}>复制/新版本</Button>{kind === 'rule' && <><Button onClick={() => void attempt(async () => {await post('/configurations/'+x.id+'/enabled?enabled='+!x.payload.enabled); refresh();})}>{x.payload.enabled ? '暂停' : '启用'}</Button><Button onClick={() => void attempt(async () => setSimulation(JSON.stringify(await post('/rules/'+x.id+'/simulate'), null, 2)))}>历史模拟</Button></>}<Button danger onClick={() => Modal.confirm({title: '删除此配置版本？', onOk: () => attempt(async () => {await api('/configurations/'+x.id, {method: 'DELETE'}); refresh();})})}>删除</Button></Space>},
-  ]}/></Card><Card title={'新增 '+labels[kind]+' 版本'} className="section"><Form form={form} layout="vertical" initialValues={initial} onFinish={values => void attempt(async () => {
+    }}>复制/新版本</Button>{kind === 'rule' && <><Button onClick={() => void attempt(async () => {await post('/configurations/'+x.id+'/enabled?enabled='+!x.payload.enabled); refresh();})}>{x.payload.enabled ? '暂停' : '启用'}</Button><Button onClick={() => void attempt(async () => setSimulation(JSON.stringify(await post('/rules/'+x.id+'/simulate'), null, 2)))}>历史模拟</Button></>}<Button danger onClick={() => Modal.confirm({title: '删除此配置版本？', onOk: () => attempt(async () => {await api('/configurations/'+x.id, {method: 'DELETE'}); refresh();})})}>删除</Button></Space>;
+  return <><Card title={labels[kind]}><ErrorBox error={error}/>{compactLayout ?
+    <CompactList items={data?.items} pageSize={10} rowKey={x=>x.id} renderItem={x=><>
+      <div className="compact-row-header"><strong>{x.name}</strong>{kind === 'rule' && status(x)}</div>
+      <p className="compact-meta">v{x.version} · {x.id}</p>
+      {actions(x)}
+    </>}/> : <Table rowKey="id" dataSource={data?.items} pagination={{pageSize: 10}} columns={[
+      {title:'名称', dataIndex:'name'}, {title:'版本', dataIndex:'version'}, {title:'ID', dataIndex:'id'},
+      {title:'状态', render:(_,x)=>status(x)}, {title:'操作', render:(_,x)=>actions(x)},
+    ]}/>}</Card>
+  <div ref={formStart} className="section config-form-start"><Card title={'新增 '+labels[kind]+' 版本'}><Form form={form} layout="vertical" scrollToFirstError initialValues={initial} onFinish={values => void attempt(async () => {
     const {name, credential_configured: _configured, ...payload} = values;
     if(kind==='script'&&values.parameters_json)payload.parameters=JSON.parse(values.parameters_json);
     if(kind==='rule'&&values.script_parameters_json)payload.script_parameters=JSON.parse(values.script_parameters_json);
@@ -121,8 +132,10 @@ export function Configurations({kind, profile, epoch, refresh}: {kind: string; p
       <Form.Item name="metric" label="指标"><Select options={[['total','入站加出站 GiB'],['inbound','入站 GiB'],['outbound','出站 GiB'],['rate_mbps','平均总速率 Mbps']].map(([value,label]) => ({value,label}))}/></Form.Item><Form.Item name="window" label="统计窗口"><Select options={[['5m','5 分钟'],['1h','1 小时'],['day','自然日'],['month','自然月']].map(([value,label]) => ({value,label}))}/></Form.Item>
       <Form.Item name="period" label="采样粒度" initialValue={300}><Select options={[{value:300,label:'5 分钟（EC2 / Lightsail）'},{value:60,label:'1 分钟（已开启详细监控的 EC2）'}]}/></Form.Item><Form.Item name="timezone" label="日/月边界时区"><Input placeholder="UTC 或 Asia/Shanghai"/></Form.Item><Form.Item name="threshold" label="触发阈值"><InputNumber min={0.001}/></Form.Item><Form.Item name="recovery" label="恢复阈值（默认触发值的 90%）"><InputNumber min={0}/></Form.Item><Form.Item name="consecutive" label="连续超限次数"><InputNumber min={1} max={100}/></Form.Item><Form.Item name="cooldown" label="冷却秒数"><InputNumber min={300}/></Form.Item><Form.Item name="daily_limit" label="每日最多触发次数"><InputNumber min={1} max={100}/></Form.Item>
       <Form.Item name="mode" label="执行模式"><Select options={[{value:'notify',label:'仅通知'}, {value:'execute',label:'自动执行以下动作'}]}/></Form.Item><Form.Item name="actions" label="动作顺序（按选择顺序执行）" rules={[{required:true}]}><Select mode="multiple" options={[{value:'notify',label:'通知'}, {value:'script',label:'SSH 脚本'}, {value:'stop',label:'停止实例'}]}/></Form.Item><Form.Item name="script_id" label="脚本版本"><Select allowClear options={scripts.data?.items.map(x => ({value:x.id,label:`${x.name} v${x.version}`}))}/></Form.Item><Form.Item name="script_parameters_json" label="脚本参数覆盖（环境变量 JSON）"><Input.TextArea placeholder={'{"APP_PORT":"8080"}'}/></Form.Item><Form.Item name="connection_id" label="SSH 连接版本（留空按实例绑定自动选择）"><Select allowClear options={connections.data?.items.map(x => ({value:x.id,label:`${x.name} v${x.version}`}))}/></Form.Item><Form.Item name="maintenance_until" label="维护截止时间（带时区，可选）"><Input placeholder="2026-12-01T08:00:00+08:00"/></Form.Item><Form.Item name="enabled" valuePropName="checked"><Checkbox>启用规则</Checkbox></Form.Item><Alert type="warning" message="自动执行会停止实例或运行脚本。脚本准备失败或超时仍会继续后续停机；缺失/过期流量数据不会触发修改。持续超限只触发一次，恢复或周期重置后重新布防。"/></>}
-    <Button type="primary" htmlType="submit" className="section">保存新版本</Button>
-  </Form></Card>
+    <Button type="primary" htmlType="submit" className="section form-submit">保存新版本</Button>
+  </Form></Card></div>
   {kind === 'bootstrap' && <BootstrapEditor template={editingTemplate} close={() => setEditingTemplate(undefined)} refresh={refresh}/>}
-  {simulation && <Card title="模拟结果" className="section" extra={<Button onClick={() => setSimulation('')}>关闭</Button>}><pre className="detail">{simulation}</pre></Card>}</>;
+  {simulation && (compactLayout ? <Modal open title="模拟结果" footer={null} onCancel={()=>setSimulation('')}>
+    <pre className="detail">{simulation}</pre>
+  </Modal> : <Card title="模拟结果" className="section" extra={<Button onClick={() => setSimulation('')}>关闭</Button>}><pre className="detail">{simulation}</pre></Card>)}</>;
 }

@@ -13,6 +13,118 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 
+def mobile_smoke(browser, url):
+    page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+
+    def fits():
+        viewport = page.viewport_size['width']
+        document = page.evaluate('document.documentElement.scrollWidth')
+        assert document <= viewport + 1, f'Mobile page overflows: {document}px for {viewport}px viewport'
+
+    def navigate(name):
+        page.get_by_role('button', name='打开菜单').tap()
+        menu = page.get_by_role('dialog', name='AWS Control Center')
+        menu.get_by_role('menuitem', name=name, exact=True).tap()
+        expect(menu).to_be_hidden()
+        fits()
+
+    def select(field, option):
+        page.locator('.ant-select-selector').filter(has=field).tap()
+        page.get_by_text(option, exact=True).last.tap()
+
+    page.goto(url)
+    page.get_by_label('管理员密码').fill('ui-smoke-password-1234')
+    page.get_by_role('button', name=re.compile(r'^登\s*录$')).tap()
+    select(page.get_by_role('combobox', name='当前 AWS 账户'), 'default')
+    expect(page.get_by_role('banner').get_by_text('default', exact=True)).to_be_visible()
+    expect(page.get_by_text('后台服务状态', exact=True)).to_be_visible()
+    fits()
+
+    navigate('实例')
+    instance = page.get_by_role('listitem').filter(has_text='demo-ec2')
+    expect(instance).to_be_visible()
+    instance.get_by_role('checkbox', name='选择 demo-ec2').check()
+    expect(page.get_by_role('button', name='批量操作（1）')).to_be_enabled()
+    page.get_by_role('checkbox', name='选择本页实例').check()
+    expect(page.get_by_role('button', name='批量操作（2）')).to_be_enabled()
+    instance.get_by_role('button', name=re.compile(r'^更\s*多$')).tap()
+    expect(page.get_by_role('menuitem', name='停止', exact=True)).to_be_visible()
+    page.keyboard.press('Escape')
+    instance.get_by_role('button', name=re.compile(r'^详\s*情$')).tap()
+    details = page.get_by_role('dialog', name=re.compile('实例详情'))
+    details.get_by_role('tab', name='开机记录').tap()
+    expect(details.get_by_text('succeeded', exact=True).first).to_be_visible()
+    fits()
+    details.get_by_role('button', name='Close').tap()
+
+    page.set_viewport_size({'width': 320, 'height': 720})
+    page.get_by_role('button', name='新建实例').tap()
+    select(page.get_by_role('combobox', name='区域', exact=True), 'us-east-1 · 美国（弗吉尼亚）')
+    select(page.get_by_role('combobox', name='云服务'), 'lightsail')
+    names = ('mobile-test-with-a-long-lightsail-instance-name', 'mobile-test-02')
+    names_field = page.get_by_label(re.compile('实例名称'))
+    names_field.fill(', '.join(names))
+    page.set_viewport_size({'width': 1024, 'height': 720})
+    expect(page.get_by_role('menu', name='控制台菜单')).to_be_visible()
+    page.set_viewport_size({'width': 320, 'height': 720})
+    expect(page.get_by_role('button', name='打开菜单')).to_be_visible()
+    expect(names_field).to_have_value(', '.join(names))
+    select(page.get_by_label('套餐', exact=True), 'Micro · $5/月')
+    select(page.get_by_label('Linux 镜像', exact=True), 'Debian · debian')
+    fits()
+    page.get_by_role('button', name='预览目标与配置').tap()
+    review = page.get_by_role('dialog', name='核对操作目标')
+    for name in names:
+        expect(review.get_by_text(name, exact=True)).to_be_visible()
+    review.get_by_text('查看配置详情', exact=True).first.tap()
+    expect(review.get_by_text('IPv4 防火墙', exact=True).first).to_be_visible()
+    submit = review.get_by_role('button', name='提交任务')
+    expect(submit).to_be_disabled()
+    review.get_by_role('checkbox', name='我已核对目标并确认创建').check()
+    expect(submit).to_be_in_viewport()
+    fits()
+    with page.expect_response(lambda r: r.url.endswith('/api/tasks') and r.request.method == 'POST') as created:
+        submit.tap()
+    assert created.value.ok, created.value.text()
+    task = page.get_by_role('listitem').filter(has_text=created.value.json()['id'])
+    task.get_by_text('查看任务详情').tap()
+    expect(task.get_by_text(re.compile(names[0]))).to_be_visible()
+    fits()
+
+    session = page.request.get(url + '/api/session').json()
+    for n in range(1, 12):
+        saved = page.request.post(url + '/api/configurations', headers={'X-AWSCC-CSRF': session['csrf']}, data={
+            'kind': 'rule', 'name': f'手机流量规则 {n:02}', 'payload': {'threshold': 1,
+                'targets': [{'profile': 'default', 'region': 'us-east-1', 'service': 'lightsail', 'instance': 'demo-lightsail'}]},
+        })
+        assert saved.ok, saved.text()
+    rules = page.request.get(url + '/api/configurations?kind=rule&profile=default').json()['items']
+    navigate('监控与自动化')
+    page.get_by_role('button', name='规则配置', exact=True).tap()
+    rule = page.get_by_role('listitem').filter(has_text=rules[0]['name'])
+    expect(rule).to_be_visible()
+    with page.expect_response(lambda r: '/enabled?enabled=false' in r.url) as paused:
+        rule.get_by_role('button', name=re.compile(r'^暂\s*停$')).tap()
+    assert paused.value.ok, paused.value.text()
+    expect(rule.get_by_role('button', name=re.compile(r'^启\s*用$'))).to_be_visible()
+    page.locator('li.ant-pagination-next button').tap()
+    expect(page.get_by_role('listitem').filter(has_text=rules[-1]['name'])).to_be_visible()
+    fits()
+
+    page.set_viewport_size({'width': 768, 'height': 960})
+    navigate('成本分析')
+    expect(page.get_by_text('流量费用明细', exact=True)).to_be_visible()
+    fits()
+    navigate('AWS 账户')
+    page.get_by_role('button', name='账户体检', exact=True).tap()
+    expect(page.get_by_text('账户体检 · default', exact=True)).to_be_visible()
+    fits()
+    assert not errors, errors
+    page.close()
+
+
 def main():
     with closing(socket.socket()) as sock:
         sock.bind(('127.0.0.1',0))
@@ -211,8 +323,10 @@ def main():
             page.get_by_role('button',name='发送测试消息').click()
             expect(page.get_by_text('Error: Telegram 投递失败',exact=False)).to_be_visible()
             assert not errors, errors
+            page.close()
+            mobile_smoke(browser, url)
             browser.close()
-            print('Passed browser smoke: live diagnostics, stale account catalog, launch template, boot records and billing.')
+            print('Passed browser smoke: desktop workflows and mobile navigation, creation, tasks and rules.')
     finally:
         server.terminate()
         server.wait(timeout=10)

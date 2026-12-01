@@ -1,9 +1,10 @@
 import React, {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
-  CloudServerOutlined, DashboardOutlined, DollarCircleOutlined, LineChartOutlined, ScheduleOutlined, TeamOutlined,
+  CloudServerOutlined, DashboardOutlined, DollarCircleOutlined, LineChartOutlined, LogoutOutlined, MenuOutlined,
+  ReloadOutlined, ScheduleOutlined, TeamOutlined,
 } from '@ant-design/icons';
-import {Alert, Button, Card, ConfigProvider, Input, Layout, Menu, Select, Space, Statistic, Table, Tabs, theme} from 'antd';
+import {Alert, Button, Card, ConfigProvider, Drawer, Input, Layout, Menu, Select, Space, Statistic, Table, Tabs, theme} from 'antd';
 import {api, post, qs, setCsrf, Filters, regionLabel} from './api';
 import {useRemote, ErrorBox, attempt} from './shared';
 import {Resources, TrafficCenter} from './Resources';
@@ -12,6 +13,7 @@ import {Configurations} from './Configurations';
 import {Accounts, Cost, Network, Audit, Events} from './Operations';
 import {LiveTest} from './LiveTest';
 import {AccountHealth} from './AccountHealth';
+import {useCompactLayout} from './Responsive';
 import './style.css';
 const {Header, Sider, Content} = Layout;
 
@@ -37,23 +39,30 @@ function Overview({filters, epoch}: {filters: Filters; epoch: number}) {
  const {profile, region, service} = filters;
  const {data,error} = useRemote<Summary>('/dashboard/summary?' + qs({profiles: profile, region, service}), epoch);
  return <><ErrorBox error={error}/><div className="stats">{[['实例总数',data?.total],['运行中',data?.running],['已停止',data?.stopped],['待处理',data?.task_counts.queued]].map(([title,value]) => <Card key={String(title)}><Statistic title={String(title)} value={value ?? '—'}/></Card>)}</div>
- <Card title="后台服务状态" className="section"><Space><Button danger onClick={() => void attempt(async () => {await post('/automation/pause?paused=true'); window.dispatchEvent(new Event('refresh-data'));})}>全局暂停自动化</Button><Button onClick={() => void attempt(async () => {await post('/automation/pause?paused=false'); window.dispatchEvent(new Event('refresh-data'));})}>全局恢复自动化</Button><span>{data?.automation_paused?'自动化已暂停':'自动化正常'}</span></Space><p>最近成功　配额 {data?.last_success?.quotas ?? '待扫描'}　账单 {data?.last_success?.billing ?? '待同步'}　频道投递 {data?.last_success?.telegram ?? '待投递'}</p><Table rowKey="name" dataSource={data?.workers} columns={[{title:'服务',dataIndex:'name'}, {title:'最近心跳 UTC',dataIndex:'seen_at'}, {title:'状态',render:(_,x) => Date.now()-Date.parse(x.seen_at)>900000?'心跳过期':'在线'}]}/></Card>{!!data?.errors.length && <Alert type="warning" message="清单有部分错误或尚未采集" description={JSON.stringify(data.errors)}/>}</>;
+ <Card title="后台服务状态" className="section"><Space wrap><Button danger onClick={() => void attempt(async () => {await post('/automation/pause?paused=true'); window.dispatchEvent(new Event('refresh-data'));})}>全局暂停自动化</Button><Button onClick={() => void attempt(async () => {await post('/automation/pause?paused=false'); window.dispatchEvent(new Event('refresh-data'));})}>全局恢复自动化</Button><span>{data?.automation_paused?'自动化已暂停':'自动化正常'}</span></Space><p>最近成功　配额 {data?.last_success?.quotas ?? '待扫描'}　账单 {data?.last_success?.billing ?? '待同步'}　频道投递 {data?.last_success?.telegram ?? '待投递'}</p><Table rowKey="name" dataSource={data?.workers} columns={[{title:'服务',dataIndex:'name'}, {title:'最近心跳 UTC',dataIndex:'seen_at'}, {title:'状态',render:(_,x) => Date.now()-Date.parse(x.seen_at)>900000?'心跳过期':'在线'}]}/></Card>{!!data?.errors.length && <Alert type="warning" message="清单有部分错误或尚未采集" description={JSON.stringify(data.errors)}/>}</>;
 }
 function App() {
  const [config,setConfig] = useState<Config>(), [password,setPassword] = useState(''), [error,setError] = useState(''), [loading,setLoading] = useState(false);
  const [tab,setTab] = useState('overview'), [epoch,setEpoch] = useState(0);
  const [region, setRegion] = useState('all'), [service, setService] = useState('all');
+ const compactLayout = useCompactLayout();
+ const controlTokens = compactLayout ? {controlHeight:44,controlHeightSM:36,controlHeightLG:48} : {};
+ const [menuOpen, setMenuOpen] = useState(false);
   const [switchingAccount,setSwitchingAccount] = useState(false);
  const refresh = () => setEpoch(x => x+1);
- useEffect(() => {const expired=()=>{setCsrf('');setConfig(undefined);setPassword('');};window.addEventListener('session-expired',expired);window.addEventListener('refresh-data',refresh);return()=>{window.removeEventListener('session-expired',expired);window.removeEventListener('refresh-data',refresh);};},[]);
+ useEffect(() => {const expired=()=>{setCsrf('');setConfig(undefined);setPassword('');setMenuOpen(false);};window.addEventListener('session-expired',expired);window.addEventListener('refresh-data',refresh);return()=>{window.removeEventListener('session-expired',expired);window.removeEventListener('refresh-data',refresh);};},[]);
  useEffect(() => {let active=true;void api<{csrf:string}>('/session').then(s=>{setCsrf(s.csrf);return api<Config>('/config');}).then(c=>{if(active)setConfig(c);}).catch(()=>{});return()=>{active=false;};},[]);
  useEffect(() => {if(!config)return;const id=window.setInterval(()=>{if(!document.hidden)refresh();},15000);return()=>clearInterval(id);},[!!config]);
+ useEffect(() => {
+   if (compactLayout) window.scrollTo(0, 0);
+   else setMenuOpen(false);
+ }, [tab, compactLayout]);
  const accountRefresh = async () => {
    setConfig(await api<Config>('/config'));
    refresh();
  };
  const login=async()=>{setLoading(true);setError('');try{const s=await post<{csrf:string}>('/login',{password});setCsrf(s.csrf);setPassword('');setConfig(await api<Config>('/config'));}catch(e){setError(String(e));}finally{setLoading(false);}};
- if(!config)return <ConfigProvider theme={{algorithm:theme.darkAlgorithm}}><div className="login"><Card title="AWS Control Center"><Space direction="vertical" style={{width:'100%'}}><Input.Password aria-label="管理员密码" value={password} onChange={e=>setPassword(e.target.value)} onPressEnter={()=>void login()}/><ErrorBox error={error}/><Button type="primary" loading={loading} onClick={()=>void login()}>登录</Button></Space></Card></div></ConfigProvider>;
+ if(!config)return <ConfigProvider theme={{algorithm:theme.darkAlgorithm, token:controlTokens}}><div className="login"><Card title="AWS Control Center"><Space direction="vertical" style={{width:'100%'}}><Input.Password aria-label="管理员密码" value={password} onChange={e=>setPassword(e.target.value)} onPressEnter={()=>void login()}/><ErrorBox error={error}/><Button type="primary" loading={loading} onClick={()=>void login()}>登录</Button></Space></Card></div></ConfigProvider>;
  const profile = config.active_profile;
  const filters: Filters | null = profile ? {profile, region, service} : null;
  const hasRegionFilter = ['overview', 'resources', 'traffic', 'create', 'network'].includes(tab);
@@ -79,12 +88,12 @@ function App() {
     !filters ?
       <Alert type="info" showIcon message="请先激活 AWS 账户" action={<Button onClick={()=>setTab('accounts')}>前往账户管理</Button>}/> :
     <React.Fragment key={filters.profile}>
-      {hasRegionFilter && <Space wrap className="filters">
-        <Select aria-label="区域" style={{minWidth:230}} value={region} onChange={setRegion}
+      {hasRegionFilter && <div className={'filters scope-filters' + (hasServiceFilter ? ' scope-filters-pair' : '')}>
+        <Select aria-label="区域" className="region-filter" value={region} onChange={setRegion}
           options={[{value:'all',label:'全部区域'},...config.regions.map(value=>({value,label:regionLabel(value)}))]}/>
-        {hasServiceFilter && <Select aria-label="服务" style={{minWidth:140}} value={service} onChange={setService}
+        {hasServiceFilter && <Select aria-label="服务" className="service-filter" value={service} onChange={setService}
           options={['all','ec2','lightsail'].map(value=>({value,label:value==='all'?'全部服务':value}))}/>}
-      </Space>}
+      </div>}
       {tab==='overview' && <Overview filters={filters} epoch={epoch}/>}
       {tab==='traffic' && <TrafficCenter filters={filters} epoch={epoch}/>}
       {tab==='resources' && <Resources filters={filters} epoch={epoch} refresh={refresh}/>}
@@ -98,31 +107,58 @@ function App() {
       {tab==='events' && <Events profile={filters.profile} epoch={epoch}/>}
       {tab==='account-health' && <AccountHealth profile={filters.profile} regions={config.regions} epoch={epoch} refresh={accountRefresh}/>}
     </React.Fragment>;
- return <ConfigProvider theme={{algorithm: theme.darkAlgorithm, token: {colorPrimary: '#6389ff'}}}>
+  const navigation = <Menu theme="dark" mode="inline" aria-label="控制台菜单" selectedKeys={[workspace]}
+    onClick={e=>{setTab(e.key);setMenuOpen(false);}} items={menuItems}/>;
+  const resourceAction = workspace==='resources' && filters && (tab==='create' ?
+    <Button onClick={()=>setTab('resources')}>返回实例列表</Button> :
+    <Button type="primary" onClick={()=>setTab('create')}>新建实例</Button>);
+  const workspaceTabs = groupedTabs[workspace];
+  const logout = () => void attempt(async () => {
+    await post('/logout');
+    setCsrf('');
+    setConfig(undefined);
+  });
+ return <ConfigProvider theme={{algorithm: theme.darkAlgorithm, token: {colorPrimary: '#6389ff', ...controlTokens}}}>
    <Layout className="app">
-     <Sider breakpoint="lg" collapsedWidth="0" width={208}>
+     {!compactLayout && <Sider width={208}>
        <div className="logo">☁ AWS Control Center</div>
-       <Menu theme="dark" mode="inline" aria-label="控制台菜单" selectedKeys={[workspace]} onClick={e=>setTab(e.key)} items={menuItems}/>
-     </Sider>
-     <Layout>
+       {navigation}
+     </Sider>}
+     <Layout className="workspace">
        <Header className="topbar">
+         {compactLayout && <Button className="topbar-icon" aria-label="打开菜单" aria-haspopup="dialog" aria-expanded={menuOpen}
+           icon={<MenuOutlined/>} onClick={()=>setMenuOpen(true)}/>}
          <Space className="account-switch">
            <span>当前账户</span>
            <Select aria-label="当前 AWS 账户" value={profile ?? undefined} placeholder="选择账户"
              options={(config.enabled_profiles ?? config.profiles).map(value=>({value,label:value}))}
              disabled={switchingAccount} loading={switchingAccount} showSearch onChange={switchAccount}/>
          </Space>
-         <Space>
-           <Button onClick={() => void attempt(accountRefresh)}>刷新</Button>
-           <Button onClick={() => void attempt(async () => {await post('/logout');setCsrf('');setConfig(undefined);})}>退出</Button>
+         <Space className="topbar-actions">
+           {compactLayout ? <>
+             <Button className="topbar-icon" aria-label="刷新" icon={<ReloadOutlined/>} onClick={() => void attempt(accountRefresh)}/>
+             <Button className="topbar-icon" aria-label="退出" icon={<LogoutOutlined/>} onClick={logout}/>
+           </> : <>
+             <Button onClick={() => void attempt(accountRefresh)}>刷新</Button>
+             <Button onClick={logout}>退出</Button>
+           </>}
          </Space>
        </Header>
+       {compactLayout && <Drawer title="AWS Control Center" placement="left" width="min(300px, 88vw)"
+         rootClassName="mobile-menu" open={menuOpen} onClose={()=>setMenuOpen(false)}>
+         {navigation}
+       </Drawer>}
        <Content className="content">
-         {groupedTabs[workspace] ? <Tabs activeKey={selectedTab} onChange={setTab} destroyOnHidden
-           items={groupedTabs[workspace].map(item=>({...item,children:item.key===selectedTab ? panel : undefined}))}
-           tabBarExtraContent={workspace==='resources' && filters && (tab==='create' ?
-             <Button onClick={()=>setTab('resources')}>返回实例列表</Button> :
-             <Button type="primary" onClick={()=>setTab('create')}>新建实例</Button>)}/> : panel}
+         {workspaceTabs ? <Tabs id="workspace-tabs" activeKey={selectedTab} onChange={setTab} destroyOnHidden
+           items={workspaceTabs.map(item=>({...item,children:item.key===selectedTab ? panel : undefined}))}
+           tabBarExtraContent={compactLayout ? undefined : resourceAction}
+           renderTabBar={compactLayout ? ()=>
+             <nav className="workspace-nav" aria-label="当前分区">
+               {workspaceTabs.map(({key,label})=><Button key={key} id={`workspace-tabs-tab-${key}`}
+                 type={selectedTab===key?'primary':'text'} aria-current={selectedTab===key ? 'page' : undefined}
+                 onClick={()=>setTab(key)}>{label}</Button>)}
+               {resourceAction && <div className="workspace-action">{resourceAction}</div>}
+             </nav> : undefined}/> : panel}
        </Content>
      </Layout>
    </Layout>

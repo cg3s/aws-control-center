@@ -315,6 +315,50 @@ def test_ec2_create_uses_fixed_client_token(control):
     assert web.control_jobs.detail(task['id'])['status'] == 'succeeded'
 
 
+@pytest.mark.parametrize('service', ['ec2', 'lightsail'])
+def test_batch_create_passes_each_instance_name_to_first_boot_script(control, monkeypatch, service):
+    web, _, _, aws = control
+    launch = {'user_data': 'printf "%s\\n" "$AWSCC_INSTANCE_NAME"'}
+    if service == 'ec2':
+        aws.describe_images.return_value = {'Images': [{
+            'State': 'available', 'Architecture': 'x86_64', 'RootDeviceName': '/dev/sda1', 'RootDeviceType': 'ebs',
+        }]}
+        aws.describe_instance_types.return_value = {'InstanceTypes': [{'ProcessorInfo': {'SupportedArchitectures': ['x86_64']}}]}
+        aws.describe_subnets.return_value = {'Subnets': [{'VpcId': 'vpc-1'}]}
+        aws.describe_security_groups.return_value = {'SecurityGroups': [{'VpcId': 'vpc-1'}]}
+        aws.run_instances.side_effect = [
+            {'Instances': [{'InstanceId': instance}]} for instance in ('i-00000000000000001', 'i-00000000000000002')
+        ]
+        job = request('create', service, image_id='ami-1', instance_type='t3.micro',
+                      subnet_id='subnet-1', security_group_ids=['sg-1'], launch=launch)
+    else:
+        monkeypatch.setattr(resources, 'catalog', lambda *args: {
+            'bundles': [{'id': 'micro', 'price_usd_per_month': 5}], 'blueprints': [{'id': 'debian'}], 'zones': ['us-east-1a'],
+        })
+        aws.get_instance.side_effect = ClientError({'Error': {'Code': 'NotFoundException'}}, 'GetInstance')
+        job = request('create', service, bundle_id='micro', blueprint_id='debian', launch=launch)
+
+    job.items[0].target.instance = 'web-01'
+    second = job.items[0].model_copy(deep=True)
+    second.target.instance = 'web-02'
+    job.items.append(second)
+    enqueue(web, job)
+    assert web.control_jobs.run_once()
+    assert web.control_jobs.run_once()
+
+    calls = aws.run_instances.call_args_list if service == 'ec2' else aws.create_instances.call_args_list
+    assert len(calls) == 2
+    for call, expected in zip(calls, ('web-01', 'web-02')):
+        if service == 'ec2':
+            tags = {tag['Key']: tag['Value'] for tag in call.kwargs['TagSpecifications'][0]['Tags']}
+            assert tags['Name'] == expected
+            script = json.loads(call.kwargs['UserData'].split('\n', 1)[1])['write_files'][0]['content']
+        else:
+            assert call.kwargs['instanceNames'] == [expected]
+            script = call.kwargs['userData']
+        assert f'AWSCC_INSTANCE_NAME={expected} bash /var/lib/awscc/launch.sh\n' in script
+
+
 def test_automation_pause_blocks_queued_mutations(control):
     web, c, h, aws = control
     prepared = web.control_jobs.prepare(request().items[0])

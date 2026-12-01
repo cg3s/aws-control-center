@@ -149,7 +149,7 @@ def lightsail_shell(command):
     return "#!/bin/sh\nset +x\n/bin/bash -s <<'" + delimiter + "' || exit \"$?\"\n" + command + delimiter + '\n'
 
 
-def render(launch: Launch, service):
+def render(launch: Launch, service, *, instance_name: str | None = None):
     keys = validate_launch(launch)
     lightsail = service == 'lightsail'
     if lightsail and launch.every_boot:
@@ -171,8 +171,10 @@ trap 'printf "AWSCC: Initialization failed at line %s\\n" "$LINENO" >&2' ERR
     command += USER_SETUP + '\n' + ssh_config_command(launch)
     if launch.user_data:
         data = base64.b64encode(launch.user_data.replace('\r\n', '\n').encode()).decode()
+        script_env = f'AWSCC_INSTANCE_NAME={shlex.quote(instance_name)} ' if instance_name is not None else ''
         command += ('install -d -m 0700 /var/lib/awscc\nprintf %s ' + shlex.quote(data) +
-                    ' | base64 -d > /var/lib/awscc/launch.sh\nchmod 700 /var/lib/awscc/launch.sh\nbash /var/lib/awscc/launch.sh\n')
+                    ' | base64 -d > /var/lib/awscc/launch.sh\nchmod 700 /var/lib/awscc/launch.sh\n' +
+                    script_env + 'bash /var/lib/awscc/launch.sh\n')
         command += 'verify_root_password\ncheck_ssh_policy "$config"\n'
     if launch.every_boot:
         command += """chmod 0700 /var/lib/awscc

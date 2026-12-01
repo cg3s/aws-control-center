@@ -155,7 +155,9 @@ def main():
             page.get_by_role('button',name='新建实例').click()
             page.get_by_role('combobox',name='云服务').press('ArrowDown')
             page.get_by_text('lightsail',exact=True).last.click()
-            page.get_by_label(re.compile('实例名称')).fill('lightsail-firewall-probe')
+            page.get_by_label(re.compile('实例名称')).fill('lightsail-firewall-probe, lightsail-batch-probe')
+            expect(page.get_by_text('"$AWSCC_INSTANCE_NAME"', exact=True)).to_be_visible()
+            page.get_by_label('首次启动 Bash 脚本').fill('echo "$AWSCC_INSTANCE_NAME"')
             page.get_by_label('套餐',exact=True).click()
             page.get_by_text('Micro · $5/月',exact=True).last.click()
             page.get_by_label('Linux 镜像',exact=True).click()
@@ -172,7 +174,9 @@ def main():
             page.get_by_text('全部协议',exact=True).last.click()
             with page.expect_response(lambda r:r.url.endswith('/tasks/preview')) as native_preview:
                 page.get_by_role('button',name='预览目标与配置').click()
-            native_rules = native_preview.value.json()['items'][0]['lightsail_firewall']
+            items = native_preview.value.json()['items']
+            assert [item['target']['instance'] for item in items] == ['lightsail-firewall-probe', 'lightsail-batch-probe']
+            native_rules = items[0]['lightsail_firewall']
             assert native_rules['ipv6'] is None
             assert [(rule['protocol'],rule['from_port'],rule['to_port']) for rule in native_rules['ipv4']]==[
                 ('tcp',53,53),('udp',53,53),('all',0,65535)]

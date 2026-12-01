@@ -23,7 +23,10 @@ function BootstrapFields() {
     </Form.Item>
     <Form.Item name="password_auth" valuePropName="checked"><Checkbox>SSH 密码认证</Checkbox></Form.Item>
     <Form.Item name="every_boot" label="EC2 每次开机 Bash 脚本（含首次）"><Input.TextArea rows={6}/></Form.Item>
-    <Form.Item name="user_data" label="首次启动 Bash 脚本"><Input.TextArea rows={8}/></Form.Item>
+    <Form.Item name="user_data" label="首次启动 Bash 脚本"
+      extra={<>用 <code>"$AWSCC_INSTANCE_NAME"</code> 读取使用此模板创建的当前实例名称。</>}>
+      <Input.TextArea rows={8}/>
+    </Form.Item>
     <FirewallFields name="firewall_rules"/>
   </>;
 }

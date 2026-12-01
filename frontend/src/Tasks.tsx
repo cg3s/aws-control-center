@@ -93,7 +93,10 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
       </Form.Item>
       <Form.Item name={['launch', 'password_auth']} valuePropName="checked"><Checkbox>启用 SSH 密码认证</Checkbox></Form.Item>
       {service === 'ec2' && <Form.Item name={['launch', 'every_boot']} label="每次开机 Bash 脚本（含首次）" extra="适用于安装了 cloud-init 和 systemd 的 Linux 镜像"><Input.TextArea rows={7}/></Form.Item>}
-      <Form.Item name={['launch', 'user_data']} label="首次启动 Bash 脚本"><Input.TextArea rows={7} placeholder={'#!/bin/bash\nset -e\n'}/></Form.Item>
+      <Form.Item name={['launch', 'user_data']} label="首次启动 Bash 脚本"
+        extra={<>用 <code>"$AWSCC_INSTANCE_NAME"</code> 读取当前实例名称。批量创建时，每台实例读取自己的名称。</>}>
+        <Input.TextArea rows={7} placeholder={'#!/bin/bash\nset -e\n'}/>
+      </Form.Item>
       {service==='lightsail' ? <LightsailFirewallFields value={lightsailFirewall} onChange={setLightsailFirewall} publicIpv4={publicIpv4}/> :
         !openFirewall && <FirewallFields name={['launch', 'firewall_rules']}/>}
       <Button type="primary" htmlType="submit" disabled={!specific || !catalog} loading={jobs.busy}>预览目标与配置</Button>

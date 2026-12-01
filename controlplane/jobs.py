@@ -182,7 +182,7 @@ class Jobs:
         if options['inherit_user_data'] and (not options['launch_template_id'] or target['service'] != 'ec2' or
                                             initialization.model_dump(exclude={'firewall_rules'}) != Launch().model_dump(exclude={'firewall_rules'})):
             raise HTTPException(400, '沿用模板 UserData 时请清空本次 SSH 和脚本覆盖项')
-        bootstrap = render(initialization, target['service'])
+        bootstrap = render(initialization, target['service'], instance_name=target['instance'])
         if initialization.every_boot:
             payload['expected_boot_version'] = hashlib.sha256(initialization.every_boot.replace('\r\n','\n').encode()).hexdigest()
         rules = [rule.model_dump() for rule in initialization.firewall_rules]

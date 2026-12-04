@@ -215,9 +215,13 @@ def register(web):
     @router.post('/rules/{identifier}/simulate')
     def simulate(identifier: str):
         rule = document(web, identifier, 'rule')
-        if rule['payload'].get('selector'):
-            rule['payload']['targets'] = resources.select_targets(web, rule['payload']['selector'], rule['payload'].get('period',300))
-        return {'items': metrics.evaluate(web, jobs, rule, int(time.time()-600)//300*300, simulate=True)}
+        payload = rule['payload']
+        if payload.get('selector'):
+            payload['targets'] = resources.select_targets(web, payload['selector'], payload.get('period',300))
+        end = int(time.time()-600)//300*300
+        start, _ = metrics.interval(payload['window'], end, payload['timezone'])
+        return {'start': start, 'end': end, 'timezone': payload['timezone'], 'metric': payload['metric'],
+                'threshold': payload['threshold'], 'items': metrics.evaluate(web, jobs, rule, end, simulate=True)}
 
     @router.get('/events')
     def events(profile: str | None = None):

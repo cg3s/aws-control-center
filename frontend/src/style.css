@@ -26,6 +26,15 @@ body {
 .instance-script-tools { margin-top: 16px; }
 .instance-script-tools > summary { cursor: pointer; width: fit-content; }
 .inventory-updated { margin-top: 12px; color: #adbad0; font-size: 12px; }
+.simulation-review .ant-modal-body { max-height: calc(100dvh - 185px); overflow-y: auto; }
+.simulation-content { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.simulation-target-meta { display: block; color: #adbad0; }
+.simulation-result-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.simulation-result-header > div { min-width: 0; }
+.simulation-result-header .ant-tag { flex-shrink: 0; margin-inline-end: 0; }
+.simulation-group summary { cursor: pointer; }
+.simulation-group ul { margin-block: 6px 0; padding-inline-start: 18px; }
+.simulation-group li + li { margin-top: 4px; }
 
 @media (max-width: 991px) {
   .app, .app > .workspace { background: #0d1625; }
@@ -114,7 +123,7 @@ body {
   .ant-drawer-body { padding: 14px; }
   .ant-modal { max-width: calc(100vw - 24px); top: 12px; }
   .ant-modal .ant-modal-content { padding: 16px; }
-  .task-preview .ant-modal-body { overflow-y: auto; max-height: calc(100dvh - 152px); }
+  .task-preview .ant-modal-body, .simulation-review .ant-modal-body { overflow-y: auto; max-height: calc(100dvh - 152px); }
   .task-preview .compact-list { margin-block: 12px; }
   .task-preview .ant-checkbox-wrapper { min-height: 44px; align-items: center; }
   .ant-form-inline { display: grid; gap: 12px; }

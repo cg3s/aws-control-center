@@ -105,6 +105,16 @@ def mobile_smoke(browser, url):
     page.get_by_role('button', name='规则配置', exact=True).tap()
     rule = page.get_by_role('listitem').filter(has_text=rules[0]['name'])
     expect(rule).to_be_visible()
+    rule.get_by_role('button', name='历史模拟').tap()
+    simulation = page.get_by_role('dialog', name='历史模拟结果')
+    for label in ('统计时段', '触发阈值', '1 GiB', 'demo-lightsail', '数据不足', '0 / 12'):
+        expect(simulation.get_by_text(label, exact=True)).to_be_visible()
+    fits()
+    page.set_viewport_size({'width': 1024, 'height': 720})
+    expect(simulation.get_by_role('columnheader', name='监控目标')).to_be_visible()
+    expect(simulation.get_by_text('数据不足', exact=True)).to_be_visible()
+    page.set_viewport_size({'width': 320, 'height': 720})
+    simulation.get_by_role('button', name=re.compile(r'^关\s*闭$')).tap()
     with page.expect_response(lambda r: '/enabled?enabled=false' in r.url) as paused:
         rule.get_by_role('button', name=re.compile(r'^暂\s*停$')).tap()
     assert paused.value.ok, paused.value.text()

@@ -4,6 +4,7 @@ import {post, api, qs, Configuration, Resource} from './api';
 import {attempt, ErrorBox, useRemote} from './shared';
 import {FirewallFields} from './FirewallFields';
 import {CompactList, useCompactLayout} from './Responsive';
+import {RuleSimulation} from './RuleSimulation';
 
 const bootstrapKeys = ['username', 'ssh_public_key', 'root_login', 'password_auth', 'every_boot', 'user_data', 'firewall_rules'];
 const bootstrapDefaults = {root_login: 'disabled', password_auth: false, firewall_rules: []};
@@ -73,7 +74,8 @@ function BootstrapEditor({template, close, refresh}: {template?: Configuration; 
 export function Configurations({kind, profile, epoch, refresh}: {kind: string; profile: string; epoch: number; refresh: () => void}) {
   const compactLayout = useCompactLayout();
   const formStart = useRef<HTMLDivElement>(null);
-  const [form] = Form.useForm(), [simulation, setSimulation] = useState('');
+  const [form] = Form.useForm();
+  const [simulation, setSimulation] = useState<Configuration>();
   const [editingTemplate, setEditingTemplate] = useState<Configuration>();
   const dynamic = Form.useWatch('dynamic', form);
   const {data, error} = useRemote<{items: Configuration[]}>('/configurations?'+qs({kind, profile}), epoch);
@@ -96,7 +98,7 @@ export function Configurations({kind, profile, epoch, refresh}: {kind: string; p
       form.resetFields(); form.setFieldsValue({...p, name: x.name});
       if (compactLayout) formStart.current?.scrollIntoView({block:'start'});
       message.info('已复制到表单，保存会新增版本，不改变正在执行的任务。');
-    }}>复制/新版本</Button>{kind === 'rule' && <><Button onClick={() => void attempt(async () => {await post('/configurations/'+x.id+'/enabled?enabled='+!x.payload.enabled); refresh();})}>{x.payload.enabled ? '暂停' : '启用'}</Button><Button onClick={() => void attempt(async () => setSimulation(JSON.stringify(await post('/rules/'+x.id+'/simulate'), null, 2)))}>历史模拟</Button></>}<Button danger onClick={() => Modal.confirm({title: '删除此配置版本？', onOk: () => attempt(async () => {await api('/configurations/'+x.id, {method: 'DELETE'}); refresh();})})}>删除</Button></Space>;
+    }}>复制/新版本</Button>{kind === 'rule' && <><Button onClick={() => void attempt(async () => {await post('/configurations/'+x.id+'/enabled?enabled='+!x.payload.enabled); refresh();})}>{x.payload.enabled ? '暂停' : '启用'}</Button><Button onClick={()=>setSimulation(x)}>历史模拟</Button></>}<Button danger onClick={() => Modal.confirm({title: '删除此配置版本？', onOk: () => attempt(async () => {await api('/configurations/'+x.id, {method: 'DELETE'}); refresh();})})}>删除</Button></Space>;
   return <><Card title={labels[kind]}><ErrorBox error={error}/>{compactLayout ?
     <CompactList items={data?.items} pageSize={10} rowKey={x=>x.id} renderItem={x=><>
       <div className="compact-row-header"><strong>{x.name}</strong>{kind === 'rule' && status(x)}</div>
@@ -135,7 +137,6 @@ export function Configurations({kind, profile, epoch, refresh}: {kind: string; p
     <Button type="primary" htmlType="submit" className="section form-submit">保存新版本</Button>
   </Form></Card></div>
   {kind === 'bootstrap' && <BootstrapEditor template={editingTemplate} close={() => setEditingTemplate(undefined)} refresh={refresh}/>}
-  {simulation && (compactLayout ? <Modal open title="模拟结果" footer={null} onCancel={()=>setSimulation('')}>
-    <pre className="detail">{simulation}</pre>
-  </Modal> : <Card title="模拟结果" className="section" extra={<Button onClick={() => setSimulation('')}>关闭</Button>}><pre className="detail">{simulation}</pre></Card>)}</>;
+  {simulation && <RuleSimulation key={simulation.id} rule={simulation} resources={resources.data?.items}
+    close={()=>setSimulation(undefined)}/>}</>;
 }

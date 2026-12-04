@@ -84,6 +84,36 @@ def test_missing_data_breaks_consecutive_and_simulation_does_not_write(control):
         assert c.execute('SELECT COUNT(*) FROM v2_events').fetchone()[0] == 0
 
 
+def test_simulation_reports_window_and_group_sampling_coverage(control, monkeypatch):
+    web, client, headers, aws = control
+    payload = Rule(targets=[target(), target() | {'service':'ec2','instance':'i-0123456789abcdef0'}],
+                   aggregation='group', threshold=.5, window='5m', timezone='Asia/Shanghai',
+                   mode='execute', actions=['stop']).model_dump()
+    saved = client.post('/api/configurations', headers=headers, json={
+        'kind':'rule','name':'group simulation','payload':payload,
+    })
+    assert saved.status_code == 200, saved.text
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    end = int(now-600)//300*300
+    monitored = saved.json()['payload']['targets'][0]
+    insert(web, monitored, end-300, end)
+
+    response = client.post('/api/rules/'+saved.json()['id']+'/simulate', headers=headers)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert {k: result[k] for k in ('start','end','timezone','metric','threshold')} == {
+        'start':end-300,'end':end,'timezone':'Asia/Shanghai','metric':'total','threshold':.5,
+    }
+    item, = result['items']
+    assert len(item['target']) == 2 and item['value'] == 1 and item['would_exceed']
+    assert not item['complete'] and (item['covered_buckets'], item['expected_buckets']) == (1, 2)
+    with web.db() as c:
+        assert c.execute('SELECT COUNT(*) FROM v2_events').fetchone()[0] == 0
+        assert c.execute('SELECT COUNT(*) FROM v2_jobs').fetchone()[0] == 0
+    aws.stop_instance.assert_not_called()
+
+
 def test_rule_api_version_pause_and_credential_redaction(control):
     web, c, h, _ = control
     connection = {'kind':'connection','name':'ssh','payload':{'username':'root','fingerprint':'SHA256:'+'A'*43,'password':'connection-secret'}}

@@ -177,7 +177,10 @@ def evaluate(web, jobs, rule, end, simulate=False):
         value = sum(p['rate_mbps'] if payload['metric'] == 'rate_mbps' else (
             p['inbound']+p['outbound'] if payload['metric'] == 'total' else p[payload['metric']])/1024**3 for p in points)
         if simulate:
-            triggered.append({'target': target, 'value': value, 'complete': data['complete'], 'would_exceed': value >= payload['threshold']})
+            triggered.append({'target': target, 'value': value, 'complete': data['complete'],
+                              'would_exceed': value >= payload['threshold'],
+                              'covered_buckets': sum(p['covered_buckets'] for p in points),
+                              'expected_buckets': sum(p['expected_buckets'] for p in points)})
             continue
         target_key = 'group' if isinstance(target, list) else key(target)
         marker = datetime.fromtimestamp(end, timezone.utc).astimezone(ZoneInfo(payload['timezone'])).strftime('%Y-%m-%d' if payload['window'] == 'day' else '%Y-%m')

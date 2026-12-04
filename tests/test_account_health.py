@@ -34,11 +34,27 @@ def test_auto_regions_use_account_discovery_and_filter_lightsail(control, monkey
 
     def scan(session, profile, region, service):
         scanned.append((region, service))
-        return [], []
+        return [{'id':region, 'name':region, 'profile':profile, 'region':region, 'service':'ec2', 'state':'running'}], []
 
     monkeypatch.setattr(web, 'scan_one', scan)
     web.instances('default')
+    assert scanned == [('us-east-1', 'all')]
+    setting = client.put('/api/resources/scan-regions?profile=default', headers=headers,
+                         json={'regions':config['regions']})
+    assert setting.json()['selected'] == config['regions']
+    scanned.clear()
+    assert client.post('/api/resources/refresh?profile=default', headers=headers).is_success
     assert sorted(scanned) == [('ap-east-1', 'all'), ('ap-northeast-3', 'ec2'), ('us-east-1', 'all')]
+    assert client.get('/api/resources?profiles=default').json()['total'] == 3
+
+    scan_url = '/api/resources/scan-regions?profile=default'
+    assert client.put(scan_url, headers=headers, json={'regions':['ap-southeast-5']}).status_code == 400
+    assert client.put(scan_url, headers=headers, json={'regions':['us-east-1']}).is_success
+    assert [item['id'] for item in client.get('/api/resources?profiles=default').json()['items']] == ['us-east-1']
+    assert client.put(scan_url, headers=headers, json={'regions':[]}).is_success
+    scanned.clear()
+    assert web.instances('default') == {'items':[], 'errors':[]}
+    assert not scanned
 
     monkeypatch.setattr(web, 'AUTO_REGIONS', False)
     monkeypatch.setattr(web, 'REGIONS', ['us-east-1'])

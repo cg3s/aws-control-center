@@ -16,6 +16,10 @@ class AccountSetting(Strict):
     enabled: bool = True
 
 
+class InventoryRegionSetting(Strict):
+    regions: list[str] = Field(max_length=100)
+
+
 def register(web):
     migrate(web)
     from .history import import_tasks
@@ -106,6 +110,27 @@ def register(web):
     def inventory(profiles: str = '', region: str = 'all', service: str = 'all', search: str = '',
                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), group: str = ''):
         return resources.inventory(web, profiles, region, service, search, offset, limit, group)
+
+    @router.get('/resources/scan-regions')
+    def inventory_regions(profile: str):
+        if profile not in resources.enabled_profiles(web):
+            raise HTTPException(400, '请选择已启用的账户')
+        available = web.regional_options(profile)['ec2']
+        return {'available': available, 'selected': resources.scan_regions(web, profile, available)}
+
+    @router.put('/resources/scan-regions')
+    def save_inventory_regions(profile: str, data: InventoryRegionSetting, request: Request):
+        if profile not in resources.enabled_profiles(web):
+            raise HTTPException(400, '请选择已启用的账户')
+        available = web.regional_options(profile)['ec2']
+        if not set(data.regions) <= set(available):
+            raise HTTPException(400, '所选区域已变化，请刷新后重新选择')
+        selected = [region for region in available if region in data.regions]
+        with web.db() as c:
+            c.execute('INSERT OR REPLACE INTO app_settings VALUES(?,?)',
+                      (resources.scan_region_key(profile), json.dumps(selected)))
+        web.audit(web.ip_of(request), 'inventory', profile=profile, operation='scan-regions', detail=','.join(selected))
+        return {'available': available, 'selected': selected}
 
     @router.post('/resources/refresh')
     def refresh(request: Request, profile: str | None = None):

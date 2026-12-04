@@ -13,6 +13,25 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_workspace_scroll(page, *, sidebar=False):
+    pane = page.get_by_role('main')
+    header = page.get_by_role('banner')
+    anchors = [header]
+    if sidebar:
+        anchors.append(page.get_by_role('menu', name='控制台菜单'))
+    positions = [anchor.bounding_box()['y'] for anchor in anchors]
+    scroll_top = pane.evaluate("""element => {
+        if (getComputedStyle(element).overflowY !== 'auto') return 0;
+        element.scrollTop = 280;
+        return element.scrollTop;
+    }""")
+    assert scroll_top > 0, 'The workspace should scroll independently'
+    assert [anchor.bounding_box()['y'] for anchor in anchors] == positions
+    assert page.evaluate('window.scrollY') == 0
+    assert page.evaluate('document.scrollingElement.scrollHeight <= innerHeight + 1')
+    pane.evaluate('element => { element.scrollTop = 0; }')
+
+
 def mobile_smoke(browser, url):
     page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
     errors = []
@@ -40,9 +59,30 @@ def mobile_smoke(browser, url):
     select(page.get_by_role('combobox', name='当前 AWS 账户'), 'default')
     expect(page.get_by_role('banner').get_by_text('default', exact=True)).to_be_visible()
     expect(page.get_by_text('后台服务状态', exact=True)).to_be_visible()
+    warning = page.get_by_role('alert').filter(has_text='部分 AWS 清单暂不可用')
+    expect(warning.get_by_text('Lightsail 正在初始化此区域', exact=False)).to_have_count(2)
+    expect(warning.get_by_text('连接 AWS 区域接口超时', exact=False)).to_be_visible()
     fits()
 
     navigate('实例')
+    expect(warning.get_by_text('eu-south-2 · 西班牙 · Lightsail', exact=True)).to_be_visible()
+    service_filter = page.get_by_role('combobox', name='服务', exact=True)
+    select(service_filter, 'ec2')
+    expect(warning.get_by_text('Lightsail 正在初始化此区域', exact=False)).to_have_count(0)
+    expect(warning.get_by_text('me-south-1 · 巴林 · EC2', exact=True)).to_be_visible()
+    select(service_filter, '全部服务')
+    page.get_by_role('button', name='扫描区域').tap()
+    scan_regions = page.get_by_role('dialog', name='清单扫描区域')
+    expect(scan_regions.get_by_role('checkbox', name='ap-southeast-5 · 马来西亚')).to_be_checked()
+    scan_regions.get_by_role('button', name=re.compile(r'^清\s*空$')).tap()
+    scan_regions.get_by_role('textbox', name='搜索扫描区域').fill('弗吉尼亚')
+    scan_regions.get_by_role('checkbox', name=re.compile('us-east-1')).check()
+    expect(scan_regions.get_by_text('已选 1 / 6 个区域', exact=True)).to_be_visible()
+    fits()
+    with page.expect_response(lambda r: '/api/resources/scan-regions?' in r.url and r.request.method == 'PUT') as saved_scope:
+        scan_regions.get_by_role('button', name=re.compile(r'^保\s*存$')).tap()
+    assert saved_scope.value.json()['selected'] == ['us-east-1']
+    expect(warning).to_be_hidden()
     instance = page.get_by_role('listitem').filter(has_text='demo-ec2')
     expect(instance).to_be_visible()
     instance.get_by_role('checkbox', name='选择 demo-ec2').check()
@@ -69,6 +109,7 @@ def mobile_smoke(browser, url):
     page.locator('.ant-select-selector').filter(has=region).tap()
     expect(page.get_by_text('ap-northeast-3 · 日本（大阪）', exact=True)).to_have_count(0)
     page.get_by_text('us-east-1 · 美国（弗吉尼亚）', exact=True).last.tap()
+    check_workspace_scroll(page)
     names = ('mobile-test-with-a-long-lightsail-instance-name', 'mobile-test-02')
     names_field = page.get_by_label(re.compile('实例名称'))
     names_field.fill(', '.join(names))
@@ -331,6 +372,8 @@ def main():
             page.get_by_role('menuitem',name='监控与自动化').click()
             expect(page.get_by_role('tab',name='流量监控')).to_have_attribute('aria-selected','true')
             expect(page.get_by_role('tab',name='触发与通知')).to_be_visible()
+            page.get_by_role('tab',name='规则配置').click()
+            check_workspace_scroll(page, sidebar=True)
             page.get_by_role('menuitem',name='成本分析').click()
             expect(page.get_by_text('流量费用明细',exact=True)).to_be_visible()
             expect(page.get_by_text('请选择账期并同步',exact=False)).to_be_visible()

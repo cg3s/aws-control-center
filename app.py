@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 from controlplane.store import ClosingConnection, enable_wal
-from controlplane.resources import enabled_profiles
+from controlplane.resources import enabled_profiles, scan_region_key, scan_regions
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv('DATA_DIR', str(ROOT / 'data')))
@@ -626,7 +626,9 @@ def instances(profile: str, service: str = 'all', region: str = 'all'):
         raise HTTPException(400, 'Unsupported service')
     options = regional_options(profile)
     chosen = options['ec2' if service == 'all' else service]
-    if region != 'all':
+    if region == 'all':
+        chosen = scan_regions(sys.modules[__name__], profile, chosen)
+    else:
         if region not in chosen:
             raise HTTPException(400, 'Region is not enabled for the selected service')
         chosen = [region]
@@ -854,6 +856,7 @@ def forget_account_reports(c, alias):
     c.execute('DELETE FROM cur_details WHERE profile=?',(alias,))
     c.execute("DELETE FROM v2_reports WHERE name IN (?, 'cost/all')",('cost/'+alias,))
     c.execute('DELETE FROM v2_inventory WHERE profile=?',(alias,))
+    c.execute('DELETE FROM app_settings WHERE name=?', (scan_region_key(alias),))
     c.execute("DELETE FROM v2_deliveries WHERE EXISTS (SELECT 1 FROM billing_rules r WHERE r.profile=? AND v2_deliveries.id LIKE 'billing/'||r.id||'/%')",(alias,))
     for table,field in [('billing_rule_start','id'),('billing_state','rule_id'),('billing_alerts','rule_id')]:
         c.execute(f'DELETE FROM {table} WHERE {field} IN (SELECT id FROM billing_rules WHERE profile=?)',(alias,))

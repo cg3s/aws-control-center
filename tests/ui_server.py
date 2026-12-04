@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.update(APP_PASSWORD='ui-smoke-password-1234', COOKIE_SECURE='false',
-                  DATA_DIR=tempfile.mkdtemp(prefix='awscc-ui-'), AWS_REGIONS='us-east-1,ap-northeast-3,eu-north-1',
+                  DATA_DIR=tempfile.mkdtemp(prefix='awscc-ui-'),
+                  AWS_REGIONS='us-east-1,ap-northeast-3,eu-north-1,ap-southeast-5,eu-south-2,me-south-1',
                   AWS_EC2_METADATA_DISABLED='true')
 import app
 from controlplane import telegram
@@ -76,7 +77,14 @@ with app.db() as c:
     ec2_key = 'aws/123456789012/us-east-1/ec2/i-0123456789abcdef0'
     items.append(dict(id='i-0123456789abcdef0', name='demo-ec2', profile='default', region='us-east-1',service='ec2',
                       state='running',type='t3.micro',account_id='123456789012',partition='aws',resource_key=ec2_key))
-    c.execute('INSERT INTO v2_inventory VALUES(?,?,?,?,?,?)', ('default','123456789012','aws',stamp(),json.dumps(items),'[]'))
+    issues = [
+        {'region': 'ap-southeast-5', 'service': 'lightsail',
+         'message': 'RegionSetupInProgressException: AWS request failed (permissions, service or region)'},
+        {'region': 'eu-south-2', 'service': 'lightsail',
+         'message': 'RegionSetupInProgressException: AWS request failed (permissions, service or region)'},
+        {'region': 'me-south-1', 'service': 'ec2', 'message': 'ConnectTimeoutError: AWS request failed'},
+    ]
+    c.execute('INSERT INTO v2_inventory VALUES(?,?,?,?,?,?)', ('default','123456789012','aws',stamp(),json.dumps(items),json.dumps(issues)))
     for n in range(1,4):
         c.execute('INSERT INTO boot_records VALUES(?,?,?,?,?,?,?)',(ec2_key,'00000000-0000-0000-0000-'+str(n).zfill(12),
                   '4'*64,f'2026-11-0{n}T00:00:00Z',f'2026-11-0{n}T00:00:01Z','succeeded',0))

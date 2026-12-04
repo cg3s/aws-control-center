@@ -6,6 +6,20 @@ from .store import heartbeat
 
 _refresh_lock = threading.Lock()
 DELETED_STATES = {'terminated', 'deleted'}
+DEFAULT_SCAN_REGIONS = {'us-east-1', 'us-west-2', 'ap-northeast-1', 'ap-northeast-2', 'ap-southeast-1', 'eu-west-1'}
+
+
+def scan_region_key(profile):
+    return 'inventory_regions:' + profile
+
+
+def scan_regions(web, profile, available):
+    with web.db() as c:
+        saved = c.execute('SELECT value FROM app_settings WHERE name=?', (scan_region_key(profile),)).fetchone()
+    if saved is None and not web.AUTO_REGIONS:
+        return available
+    selected = set(json.loads(saved['value'])) if saved else DEFAULT_SCAN_REGIONS
+    return [region for region in available if region in selected]
 
 
 def enabled_profiles(web, profiles=None):
@@ -152,9 +166,12 @@ def inventory(web, profiles='', region='all', service='all', search='', offset=0
     for row in rows:
         if row['profile'] not in chosen:
             continue
+        regions = set(scan_regions(web, row['profile'], web.regional_options(row['profile'])['ec2']))
         updates[row['profile']] = row['fetched_at']
-        errors.extend(json.loads(row['errors']))
+        errors.extend(error for error in json.loads(row['errors']) if not error.get('region') or error['region'] in regions)
         for x in json.loads(row['items']):
+            if x['region'] not in regions:
+                continue
             key = x['resource_key']
             generation = x.get('generation') if x['service'] == 'lightsail' else None
             if x['state'] in DELETED_STATES or (key, generation) in deleted:

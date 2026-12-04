@@ -6,10 +6,12 @@ body {
 
 .login { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
 .login > .ant-card { width: min(400px, 100%); }
-.app { min-height: 100vh; }
-.app > .workspace { min-width: 0; }
+.app { height: 100vh; height: 100dvh; overflow: hidden; }
+.app > .workspace { min-width: 0; min-height: 0; }
+.app > .ant-layout-sider > .ant-layout-sider-children { height: 100%; overflow-y: auto; }
+.workspace-scroll { min-height: 0; overflow: hidden auto; overscroll-behavior-y: contain; }
 .logo { height: 65px; padding: 20px 16px; font-size: 17px; font-weight: 700; color: #c9dbff; }
-.topbar { display: flex; justify-content: space-between; align-items: center; background: #111d31; padding: 0 22px; }
+.topbar { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; background: #111d31; padding: 0 22px; }
 .account-switch .ant-select { width: clamp(105px, 24vw, 220px); }
 .content { padding: 24px; max-width: 1700px; width: 100%; min-width: 0; margin: auto; }
 .content > .ant-tabs > .ant-tabs-nav { margin-bottom: 20px; }
@@ -26,6 +28,11 @@ body {
 .instance-script-tools { margin-top: 16px; }
 .instance-script-tools > summary { cursor: pointer; width: fit-content; }
 .inventory-updated { margin-top: 12px; color: #adbad0; font-size: 12px; }
+.inventory-issues { max-height: 15rem; overflow-y: auto; margin: 4px 0 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.inventory-issues li + li { margin-top: 8px; }
+.inventory-region-settings { display: grid; gap: 10px; margin-top: 12px; }
+.inventory-region-options { display: grid; gap: 4px 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); max-height: 48dvh; overflow-y: auto; }
+.inventory-region-options .ant-checkbox-wrapper { min-height: 38px; align-items: center; }
 .simulation-review .ant-modal-body { max-height: calc(100dvh - 185px); overflow-y: auto; }
 .simulation-content { display: grid; gap: 12px; overflow-wrap: anywhere; }
 .simulation-target-meta { display: block; color: #adbad0; }
@@ -39,9 +46,6 @@ body {
 @media (max-width: 991px) {
   .app, .app > .workspace { background: #0d1625; }
   .topbar {
-    position: sticky;
-    z-index: 10;
-    top: 0;
     height: 60px;
     gap: 8px;
     padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
@@ -80,7 +84,7 @@ body {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .stats .ant-statistic-content { font-size: 25px; }
   .section { margin-top: 14px; }
-  .config-form-start { scroll-margin-top: 72px; }
+  .config-form-start { scroll-margin-top: 12px; }
   .content .ant-card { border-color: #2b3952; background: #131f30; }
   .content .ant-card-head { min-height: 52px; padding-inline: 14px; }
   .content .ant-card-head-wrapper { flex-wrap: wrap; gap: 8px; }
@@ -132,7 +136,7 @@ body {
   .ant-form-inline .ant-form-item-label { text-align: start; white-space: normal; }
   .ant-form .ant-select, .ant-form .ant-input-number { max-width: 100%; }
   .ant-form-vertical .ant-input-number { width: 100%; }
-  .ant-form-item { scroll-margin-top: 72px; }
+  .ant-form-item { scroll-margin-top: 12px; }
   .form-submit { width: 100%; }
   .ant-input, .ant-input-number-input, .ant-select-selection-search-input { font-size: 16px; }
 }

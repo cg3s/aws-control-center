@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
   CloudServerOutlined, DashboardOutlined, DollarCircleOutlined, LineChartOutlined, LogoutOutlined, MenuOutlined,
@@ -14,6 +14,7 @@ import {Accounts, Cost, Network, Audit, Events} from './Operations';
 import {LiveTest} from './LiveTest';
 import {AccountHealth} from './AccountHealth';
 import {useCompactLayout} from './Responsive';
+import {InventoryIssue, InventoryWarnings} from './InventoryWarnings';
 import './style.css';
 const {Header, Sider, Content} = Layout;
 
@@ -35,12 +36,13 @@ const sections: Record<string, {key:string;label:string}[]> = {
 
 type Config = {live_test:boolean;profiles:string[];enabled_profiles?:string[];regions:string[];
   regions_by_service:RegionsByService;active_profile:string|null};
-type Summary = {last_success?:Record<string,string|null>;total:number;running:number;stopped:number;errors:unknown[];automation_paused:boolean;task_counts:Record<string,number>;workers:{name:string;seen_at:string;detail:string}[]};
+type Summary = {last_success?:Record<string,string|null>;total:number;running:number;stopped:number;errors:InventoryIssue[];automation_paused:boolean;task_counts:Record<string,number>;workers:{name:string;seen_at:string;detail:string}[]};
 function Overview({filters, epoch}: {filters: Filters; epoch: number}) {
  const {profile, region, service} = filters;
  const {data,error} = useRemote<Summary>('/dashboard/summary?' + qs({profiles: profile, region, service}), epoch);
  return <><ErrorBox error={error}/><div className="stats">{[['实例总数',data?.total],['运行中',data?.running],['已停止',data?.stopped],['待处理',data?.task_counts.queued]].map(([title,value]) => <Card key={String(title)}><Statistic title={String(title)} value={value ?? '—'}/></Card>)}</div>
- <Card title="后台服务状态" className="section"><Space wrap><Button danger onClick={() => void attempt(async () => {await post('/automation/pause?paused=true'); window.dispatchEvent(new Event('refresh-data'));})}>全局暂停自动化</Button><Button onClick={() => void attempt(async () => {await post('/automation/pause?paused=false'); window.dispatchEvent(new Event('refresh-data'));})}>全局恢复自动化</Button><span>{data?.automation_paused?'自动化已暂停':'自动化正常'}</span></Space><p>最近成功　配额 {data?.last_success?.quotas ?? '待扫描'}　账单 {data?.last_success?.billing ?? '待同步'}　频道投递 {data?.last_success?.telegram ?? '待投递'}</p><Table rowKey="name" dataSource={data?.workers} columns={[{title:'服务',dataIndex:'name'}, {title:'最近心跳 UTC',dataIndex:'seen_at'}, {title:'状态',render:(_,x) => Date.now()-Date.parse(x.seen_at)>900000?'心跳过期':'在线'}]}/></Card>{!!data?.errors.length && <Alert type="warning" message="清单有部分错误或尚未采集" description={JSON.stringify(data.errors)}/>}</>;
+ <Card title="后台服务状态" className="section"><Space wrap><Button danger onClick={() => void attempt(async () => {await post('/automation/pause?paused=true'); window.dispatchEvent(new Event('refresh-data'));})}>全局暂停自动化</Button><Button onClick={() => void attempt(async () => {await post('/automation/pause?paused=false'); window.dispatchEvent(new Event('refresh-data'));})}>全局恢复自动化</Button><span>{data?.automation_paused?'自动化已暂停':'自动化正常'}</span></Space><p>最近成功　配额 {data?.last_success?.quotas ?? '待扫描'}　账单 {data?.last_success?.billing ?? '待同步'}　频道投递 {data?.last_success?.telegram ?? '待投递'}</p><Table rowKey="name" dataSource={data?.workers} columns={[{title:'服务',dataIndex:'name'}, {title:'最近心跳 UTC',dataIndex:'seen_at'}, {title:'状态',render:(_,x) => Date.now()-Date.parse(x.seen_at)>900000?'心跳过期':'在线'}]}/></Card>
+ <InventoryWarnings issues={data?.errors} region={region} service={service}/></>;
 }
 function App() {
  const [config,setConfig] = useState<Config>(), [password,setPassword] = useState(''), [error,setError] = useState(''), [loading,setLoading] = useState(false);
@@ -48,6 +50,7 @@ function App() {
  const [region, setRegion] = useState('all'), [service, setService] = useState('all');
  const [createService, setCreateService] = useState('ec2');
  const compactLayout = useCompactLayout();
+ const contentRef = useRef<HTMLElement>(null);
  const controlTokens = compactLayout ? {controlHeight:44,controlHeightSM:36,controlHeightLG:48} : {};
  const [menuOpen, setMenuOpen] = useState(false);
   const [switchingAccount,setSwitchingAccount] = useState(false);
@@ -55,10 +58,8 @@ function App() {
  useEffect(() => {const expired=()=>{setCsrf('');setConfig(undefined);setPassword('');setMenuOpen(false);};window.addEventListener('session-expired',expired);window.addEventListener('refresh-data',refresh);return()=>{window.removeEventListener('session-expired',expired);window.removeEventListener('refresh-data',refresh);};},[]);
  useEffect(() => {let active=true;void api<{csrf:string}>('/session').then(s=>{setCsrf(s.csrf);return api<Config>('/config');}).then(c=>{if(active)setConfig(c);}).catch(()=>{});return()=>{active=false;};},[]);
  useEffect(() => {if(!config)return;const id=window.setInterval(()=>{if(!document.hidden)refresh();},15000);return()=>clearInterval(id);},[!!config]);
- useEffect(() => {
-   if (compactLayout) window.scrollTo(0, 0);
-   else setMenuOpen(false);
- }, [tab, compactLayout]);
+ useEffect(() => {contentRef.current?.scrollTo(0, 0);}, [tab]);
+ useEffect(() => {if (!compactLayout) setMenuOpen(false);}, [compactLayout]);
  const accountRefresh = async () => {
    setConfig(await api<Config>('/config'));
    refresh();
@@ -156,7 +157,8 @@ function App() {
          rootClassName="mobile-menu" open={menuOpen} onClose={()=>setMenuOpen(false)}>
          {navigation}
        </Drawer>}
-       <Content className="content">
+       <Content ref={contentRef} className="workspace-scroll" tabIndex={0}>
+         <div className="content">
          {workspaceTabs ? <Tabs id="workspace-tabs" activeKey={selectedTab} onChange={setTab} destroyOnHidden
            items={workspaceTabs.map(item=>({...item,children:item.key===selectedTab ? panel : undefined}))}
            tabBarExtraContent={compactLayout ? undefined : resourceAction}
@@ -167,6 +169,7 @@ function App() {
                  onClick={()=>setTab(key)}>{label}</Button>)}
                {resourceAction && <div className="workspace-action">{resourceAction}</div>}
              </nav> : undefined}/> : panel}
+         </div>
        </Content>
      </Layout>
    </Layout>

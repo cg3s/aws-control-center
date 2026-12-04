@@ -4,6 +4,8 @@ import {Alert, Button, Card, Checkbox, Descriptions, Drawer, Dropdown, Form, Inp
 import {post, qs, Filters, Resource, Target, gib} from './api';
 import {ErrorBox, attempt, useRemote, useTaskSubmission} from './shared';
 import {CompactFields, CompactList, useCompactLayout} from './Responsive';
+import {InventoryIssue, InventoryWarnings} from './InventoryWarnings';
+import {InventoryRegionSettings} from './InventoryRegionSettings';
 type Traffic = {inbound: number; outbound: number; rate_mbps: number; complete: boolean; covered_buckets: number; expected_buckets: number; points: Array<{at: number; inbound: number; outbound: number}>};
 
 export function TrafficView({target, epoch = 0}: {target: Target; epoch?: number}) {
@@ -28,9 +30,10 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
   const [bootTarget,setBootTarget] = useState<Resource>();
   const [trafficOpen, setTrafficOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [scanSettingsOpen, setScanSettingsOpen] = useState(false);
   const [actionMenu, setActionMenu] = useState('');
   const [scriptId, setScriptId] = useState(''), [connectionId, setConnectionId] = useState(''), [parameters,setParameters] = useState('');
-  const {data, error, loading} = useRemote<{items: Resource[]; errors: unknown[]; updated_at: Record<string, string>}>('/resources?' + qs({profiles: filters.profile, region: filters.region, service: filters.service, search, limit: '500'}), epoch);
+  const {data, error, loading} = useRemote<{items: Resource[]; errors: InventoryIssue[]; updated_at: Record<string, string>}>('/resources?' + qs({profiles: filters.profile, region: filters.region, service: filters.service, search, limit: '500'}), epoch);
   const updatedAt = data?.updated_at[filters.profile];
   const scripts = useRemote<{items: {id: string; name: string; version: number}[]}>('/configurations?kind=script', epoch);
   const connections = useRemote<{items: {id: string; name: string; version: number}[]}>('/configurations?'+qs({kind: 'connection', profile: filters.profile}), epoch);
@@ -78,7 +81,10 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
       setRefreshing(false);
     }
   });
-  return <><Card title="实例管理" extra={<Button loading={refreshing} onClick={refreshInventory}>刷新 AWS 清单</Button>}>
+  return <><Card title="实例管理" extra={<Space wrap>
+    <Button onClick={()=>setScanSettingsOpen(true)}>扫描区域</Button>
+    <Button loading={refreshing} onClick={refreshInventory}>刷新 AWS 清单</Button>
+  </Space>}>
     <Space wrap className="filters resource-toolbar"><Input.Search placeholder="搜索名称、IP 或标签" onSearch={setSearch} allowClear/>
       <Dropdown trigger={['click']} disabled={!batch.length||jobs.busy} open={actionMenu==='batch'}
         onOpenChange={open=>setActionMenu(current=>open?'batch':current==='batch'?'':current)}
@@ -86,7 +92,7 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
         <Button disabled={!batch.length} loading={jobs.busy}>批量操作{batch.length ? `（${batch.length}）` : ''}</Button>
       </Dropdown>
     </Space>
-    <ErrorBox error={error}/>{!!data?.errors.length && <Alert type="warning" message="部分账户或区域查询失败" description={JSON.stringify(data.errors)}/>}
+    <ErrorBox error={error}/><InventoryWarnings issues={data?.errors} region={filters.region} service={filters.service}/>
     {compactLayout ? <CompactList key={search} items={data?.items} loading={loading} pageSize={12} rowKey={x=>x.resource_key}
       toolbar={visible=>{
         const keys = visible.map(x=>x.resource_key);
@@ -122,6 +128,8 @@ export function Resources({filters, epoch, refresh}: {filters: Filters; epoch: n
       <Form layout="inline" className="section"><Form.Item label="SSH 连接"><Select style={{width: 220}} value={connectionId} onChange={setConnectionId} options={[{value:'',label:'按实例绑定自动选择'},...connectionOptions]}/></Form.Item><Form.Item label="脚本"><Select style={{width: 200}} value={scriptId || undefined} onChange={setScriptId} options={scripts.data?.items.map(x => ({value: x.id, label: `${x.name} v${x.version}`}))}/></Form.Item><Form.Item label="参数 JSON"><Input value={parameters} onChange={e=>setParameters(e.target.value)} placeholder={'{"APP_PORT":"8080"}'}/></Form.Item><Button disabled={!batch.length || !scriptId} onClick={() => run('script')}>对选中实例执行脚本</Button></Form>
     </details>
   </Card>
+    {scanSettingsOpen && <InventoryRegionSettings profile={filters.profile} close={()=>setScanSettingsOpen(false)}
+      onSaved={()=>{setScanSettingsOpen(false); refresh();}}/>}
     <Drawer
       title={trafficResource ? `${trafficResource.name || trafficResource.id} · 流量详情` : '流量详情'}
       placement="right"

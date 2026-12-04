@@ -200,7 +200,7 @@ def select_targets(web, selector, period=300):
 
 def catalog(web, profile, region, service):
     web.valid_profile(profile)
-    web.check_region(region)
+    web.check_region(region, profile, service)
     if service == 'lightsail':
         api = web.client(profile, 'lightsail', region)
         def all_pages(method, field, **kwargs):

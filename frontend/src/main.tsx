@@ -5,7 +5,7 @@ import {
   ReloadOutlined, ScheduleOutlined, TeamOutlined,
 } from '@ant-design/icons';
 import {Alert, Button, Card, ConfigProvider, Drawer, Input, Layout, Menu, Select, Space, Statistic, Table, Tabs, theme} from 'antd';
-import {api, post, qs, setCsrf, Filters, regionLabel} from './api';
+import {api, post, qs, setCsrf, Filters, RegionsByService, regionLabel} from './api';
 import {useRemote, ErrorBox, attempt} from './shared';
 import {Resources, TrafficCenter} from './Resources';
 import {Create, Tasks} from './Tasks';
@@ -33,7 +33,8 @@ const sections: Record<string, {key:string;label:string}[]> = {
     {key:'script',label:'脚本库'},{key:'connection',label:'SSH 连接'}],
 };
 
-type Config = {live_test:boolean;profiles:string[];enabled_profiles?:string[];regions:string[];active_profile:string|null};
+type Config = {live_test:boolean;profiles:string[];enabled_profiles?:string[];regions:string[];
+  regions_by_service:RegionsByService;active_profile:string|null};
 type Summary = {last_success?:Record<string,string|null>;total:number;running:number;stopped:number;errors:unknown[];automation_paused:boolean;task_counts:Record<string,number>;workers:{name:string;seen_at:string;detail:string}[]};
 function Overview({filters, epoch}: {filters: Filters; epoch: number}) {
  const {profile, region, service} = filters;
@@ -45,6 +46,7 @@ function App() {
  const [config,setConfig] = useState<Config>(), [password,setPassword] = useState(''), [error,setError] = useState(''), [loading,setLoading] = useState(false);
  const [tab,setTab] = useState('overview'), [epoch,setEpoch] = useState(0);
  const [region, setRegion] = useState('all'), [service, setService] = useState('all');
+ const [createService, setCreateService] = useState('ec2');
  const compactLayout = useCompactLayout();
  const controlTokens = compactLayout ? {controlHeight:44,controlHeightSM:36,controlHeightLG:48} : {};
  const [menuOpen, setMenuOpen] = useState(false);
@@ -64,7 +66,10 @@ function App() {
  const login=async()=>{setLoading(true);setError('');try{const s=await post<{csrf:string}>('/login',{password});setCsrf(s.csrf);setPassword('');setConfig(await api<Config>('/config'));}catch(e){setError(String(e));}finally{setLoading(false);}};
  if(!config)return <ConfigProvider theme={{algorithm:theme.darkAlgorithm, token:controlTokens}}><div className="login"><Card title="AWS Control Center"><Space direction="vertical" style={{width:'100%'}}><Input.Password aria-label="管理员密码" value={password} onChange={e=>setPassword(e.target.value)} onPressEnter={()=>void login()}/><ErrorBox error={error}/><Button type="primary" loading={loading} onClick={()=>void login()}>登录</Button></Space></Card></div></ConfigProvider>;
  const profile = config.active_profile;
- const filters: Filters | null = profile ? {profile, region, service} : null;
+ const scopedService = tab==='create' ? createService : tab==='network' ? 'lightsail' : service;
+ const availableRegions = scopedService==='lightsail' ? config.regions_by_service.lightsail : config.regions;
+ const selectedRegion = availableRegions.includes(region) ? region : 'all';
+ const filters: Filters | null = profile ? {profile, region:selectedRegion, service:scopedService} : null;
  const hasRegionFilter = ['overview', 'resources', 'traffic', 'create', 'network'].includes(tab);
  const hasServiceFilter = ['overview', 'resources', 'traffic'].includes(tab);
   const accountTabs = config.live_test ? [...sections.accounts,{key:'live-test',label:'真实 AWS 联调'}] : sections.accounts;
@@ -89,19 +94,22 @@ function App() {
       <Alert type="info" showIcon message="请先激活 AWS 账户" action={<Button onClick={()=>setTab('accounts')}>前往账户管理</Button>}/> :
     <React.Fragment key={filters.profile}>
       {hasRegionFilter && <div className={'filters scope-filters' + (hasServiceFilter ? ' scope-filters-pair' : '')}>
-        <Select aria-label="区域" className="region-filter" value={region} onChange={setRegion}
-          options={[{value:'all',label:'全部区域'},...config.regions.map(value=>({value,label:regionLabel(value)}))]}/>
+        <Select aria-label="区域" className="region-filter" value={selectedRegion} onChange={setRegion}
+          showSearch optionFilterProp="label"
+          options={[{value:'all',label:'全部区域'},...availableRegions.map(value=>({value,label:regionLabel(value)}))]}/>
         {hasServiceFilter && <Select aria-label="服务" className="service-filter" value={service} onChange={setService}
           options={['all','ec2','lightsail'].map(value=>({value,label:value==='all'?'全部服务':value}))}/>}
       </div>}
       {tab==='overview' && <Overview filters={filters} epoch={epoch}/>}
       {tab==='traffic' && <TrafficCenter filters={filters} epoch={epoch}/>}
       {tab==='resources' && <Resources filters={filters} epoch={epoch} refresh={refresh}/>}
-      {tab==='create' && <Create key={region} filters={filters} epoch={epoch} onSubmitted={()=>{refresh();setTab('tasks');}}/>}
+      {tab==='create' && <Create key={selectedRegion} filters={filters} epoch={epoch}
+        onServiceChange={setCreateService} onSubmitted={()=>{refresh();setTab('tasks');}}/>}
       {tab==='tasks' && <Tasks profile={filters.profile} epoch={epoch} refresh={refresh}/>}
       {['rule','bootstrap','script','connection'].includes(tab) &&
-        <Configurations key={tab} kind={tab} profile={filters.profile} epoch={epoch} refresh={refresh}/>}
-      {tab==='network' && <Network key={region} filters={filters} epoch={epoch} refresh={refresh}/>}
+        <Configurations key={tab} kind={tab} profile={filters.profile} epoch={epoch} refresh={refresh}
+          regionsByService={config.regions_by_service}/>}
+      {tab==='network' && <Network key={selectedRegion} filters={filters} epoch={epoch} refresh={refresh}/>}
       {tab==='cost' && <Cost profile={filters.profile} epoch={epoch}/>}
       {tab==='audit' && <Audit profile={filters.profile} epoch={epoch}/>}
       {tab==='events' && <Events profile={filters.profile} epoch={epoch}/>}
@@ -111,7 +119,7 @@ function App() {
     onClick={e=>{setTab(e.key);setMenuOpen(false);}} items={menuItems}/>;
   const resourceAction = workspace==='resources' && filters && (tab==='create' ?
     <Button onClick={()=>setTab('resources')}>返回实例列表</Button> :
-    <Button type="primary" onClick={()=>setTab('create')}>新建实例</Button>);
+    <Button type="primary" onClick={()=>{setCreateService(service==='lightsail'?'lightsail':'ec2');setTab('create');}}>新建实例</Button>);
   const workspaceTabs = groupedTabs[workspace];
   const logout = () => void attempt(async () => {
     await post('/logout');

@@ -27,6 +27,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+`AWS_REGIONS=auto` 使用 AWS 商业分区默认启用的区域，并在账户体检完成后纳入该账户另行启用的区域。Lightsail 只显示其支持的区域。区域发现使用监控进程和 `ec2:DescribeRegions` 权限。已有逗号分隔的区域白名单会继续生效。已有部署可将 `AWS_REGIONS` 改为 `auto`，重启 Web 和两个工作进程后启用自动发现。中国区、GovCloud 或有明确扫描范围的部署可填写各自的区域白名单。
+
 Docker 镜像直接打包仓库中的 `static/app/` 预编译前端。部署不需要 Node.js，也不执行 npm 安装或构建。发布和上传时请包含整个 `static/app/`。修改前端后，在开发机或 CI 执行下方的前端构建命令，将新产物随代码一起部署。
 
 Web 默认仅映射到 `127.0.0.1:8000`，可通过已有 HTTPS 反代访问。纯本机 HTTP 测试需设置 `COOKIE_SECURE=false`。

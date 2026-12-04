@@ -62,11 +62,15 @@ class Configurations:
             if data.kind == 'rule':
                 ZoneInfo(payload['timezone'])
                 if payload['selector']:
-                    for profile in payload['selector']['profiles']:
+                    selector = payload['selector']
+                    for profile in selector['profiles']:
                         self.web.valid_profile(profile)
-                    if payload['selector']['region'] != 'all':
-                        self.web.check_region(payload['selector']['region'])
-                    payload['targets'] = resources.select_targets(self.web, payload['selector'], payload['period'])
+                    service = 'lightsail' if selector['service'] == 'lightsail' else 'ec2'
+                    if selector['region'] != 'all' and not any(
+                        selector['region'] in self.web.regional_options(profile)[service] for profile in selector['profiles']
+                    ):
+                        raise HTTPException(400, '所选账户没有启用支持该服务的区域')
+                    payload['targets'] = resources.select_targets(self.web, selector, payload['period'])
                 elif not payload['targets']:
                     raise HTTPException(400, 'Choose explicit targets or a tag selector')
                 if payload['recovery'] is not None and payload['recovery'] >= payload['threshold']:
@@ -80,7 +84,7 @@ class Configurations:
                 for t in payload['targets']:
                     t['period'] = payload['period']
                     self.web.valid_profile(t['profile'])
-                    self.web.check_region(t['region'])
+                    self.web.check_region(t['region'], t['profile'], t['service'])
                     t['account_id'], t['partition'] = resources.identity(self.web, t['profile'])
                     observed = resources.observe(self.web, t)
                     t['generation'] = observed['generation']
@@ -151,7 +155,7 @@ class Configurations:
                 p['targets'] = resources.select_targets(self.web,p['selector'],p.get('period',300))
             for target in p['targets']:
                 self.web.valid_profile(target['profile'])
-                self.web.check_region(target['region'])
+                self.web.check_region(target['region'], target['profile'], target['service'])
                 if target['profile'] not in resources.enabled_profiles(self.web):
                     raise HTTPException(409,'Account is disabled')
                 account,partition = resources.identity(self.web,target['profile'])

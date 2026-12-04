@@ -28,7 +28,7 @@ def register(router,web):
     def import_key(profile: str, region: str, data: KeyImport):
         if profile not in enabled_profiles(web):
             raise HTTPException(400,'请选择启用的账户')
-        web.check_region(region)
+        web.check_region(region, profile)
         key,fingerprint = public_key(data.public_key)
         web.mutation_client(profile,'ec2',region).import_key_pair(KeyName=data.name,PublicKeyMaterial=key.encode())
         web.audit('web','key-pair',profile=profile,region=region,resource=data.name,operation='import',detail=fingerprint)

@@ -12,7 +12,7 @@ from .store import stamp
 def diagnose(web, profile, region, probe):
     if not web.LIVE_TEST:
         raise HTTPException(404, '开发测试环境未开启')
-    web.check_region(region)
+    web.check_region(region, profile)
     if profile not in enabled_profiles(web):
         raise HTTPException(400, '请选择已启用的测试账户')
     today = datetime.now(timezone.utc).date()

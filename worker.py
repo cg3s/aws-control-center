@@ -27,6 +27,9 @@ def run_once():
     from controlplane.history import import_monitors
     import_monitors(web)
     with web.db() as c:
+        if web.AUTO_REGIONS and not web.PAUSE_QUOTA_SCANS:
+            c.executemany("INSERT OR IGNORE INTO quota_scans(profile,region,service,next_at) VALUES(?,'','',0)",
+                          [(profile,) for profile in resources.enabled_profiles(web)])
         c.execute("DELETE FROM v2_documents WHERE kind='preview' AND updated_at<?", (datetime.fromtimestamp(time.time()-3600, timezone.utc).isoformat(timespec='seconds'),))
         row = c.execute("SELECT seen_at FROM v2_workers WHERE name='inventory'").fetchone()
     if not row or time.time()-datetime.fromisoformat(row[0]).timestamp() >= 300:

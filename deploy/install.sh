@@ -45,7 +45,7 @@ if [[ ! -e "$ENV_FILE" ]]; then
     cat > "$ENV_FILE" <<ENV
 APP_PASSWORD=$PASS
 COOKIE_SECURE=$( [[ -n "$DOMAIN" ]] && echo true || echo false )
-AWS_REGIONS=us-east-1,us-west-2,ap-northeast-1,ap-northeast-2,ap-southeast-1,eu-west-1
+AWS_REGIONS=auto
 DATA_DIR=$DATA_DIR
 AWSCC_PAUSE_QUOTA_SCANS=false
 AWSCC_PAUSE_BILLING_SYNC=false

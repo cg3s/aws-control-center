@@ -12,11 +12,13 @@ import time
 from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.session import get_session
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -39,7 +41,15 @@ PASSWORD = os.getenv('APP_PASSWORD', '')
 if len(PASSWORD) < 16 or PASSWORD == 'CHANGE_ME_TO_A_LONG_RANDOM_PASSWORD':
     raise RuntimeError('APP_PASSWORD must be set to a strong password of at least 16 characters')
 COOKIE_SECURE = os.getenv('COOKIE_SECURE', 'true').lower() == 'true'
-REGIONS = list(dict.fromkeys(x.strip() for x in os.getenv('AWS_REGIONS', 'us-east-1,us-west-2,ap-northeast-1,ap-northeast-2,ap-southeast-1,eu-west-1').split(',') if x.strip()))
+DEFAULT_REGIONS = (
+    'us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'ca-central-1', 'sa-east-1',
+    'eu-west-1', 'eu-west-2', 'eu-west-3', 'eu-central-1', 'eu-north-1',
+    'ap-northeast-1', 'ap-northeast-2', 'ap-northeast-3', 'ap-south-1', 'ap-southeast-1', 'ap-southeast-2',
+)
+region_setting = os.getenv('AWS_REGIONS', 'auto').strip()
+AUTO_REGIONS = region_setting.lower() == 'auto'
+REGIONS = list(DEFAULT_REGIONS) if AUTO_REGIONS else list(dict.fromkeys(
+    x.strip() for x in region_setting.split(',') if x.strip()))
 if not REGIONS:
     raise RuntimeError('AWS_REGIONS must not be empty')
 TTL = 8 * 3600
@@ -249,9 +259,28 @@ def client(profile, service, region):
     return aws_session(profile).client(service, region_name=region, config=AWS_CONFIG)
 
 
-def check_region(region):
-    if region not in REGIONS:
-        raise HTTPException(400, 'Region is not enabled')
+@lru_cache(maxsize=1)
+def lightsail_regions():
+    return frozenset(get_session().get_available_regions('lightsail'))
+
+
+def regional_options(profile=None):
+    regions = REGIONS
+    if AUTO_REGIONS and profile:
+        with db() as c:
+            row = c.execute("SELECT payload FROM quota_scans WHERE profile=? AND region='' AND service=''",
+                            (profile,)).fetchone()
+        discovery = json.loads(row['payload']) if row else {}
+        known = sorted({r['RegionName'] for r in discovery.get('regions', [])
+                        if r.get('OptInStatus') in ('opted-in', 'opt-in-not-required')})
+        if known or ('regions' in discovery and not discovery.get('regions_error')):
+            regions = known
+    return {'ec2': regions, 'lightsail': [region for region in regions if region in lightsail_regions()]}
+
+
+def check_region(region, profile=None, service='ec2'):
+    if region not in regional_options(profile).get(service, []):
+        raise HTTPException(400, f'区域 {region} 未启用或不支持 {service}')
 
 
 def aws_error(exc):
@@ -371,8 +400,10 @@ def logout(request: Request, response: Response):
 def config():
     profiles = available_profiles()
     enabled = enabled_profiles(sys.modules[__name__], profiles)
-    return {'profiles': profiles, 'enabled_profiles': enabled, 'active_profile': active_profile(enabled),
-            'regions': REGIONS, 'live_test': LIVE_TEST}
+    profile = active_profile(enabled)
+    regions = regional_options(profile)
+    return {'profiles': profiles, 'enabled_profiles': enabled, 'active_profile': profile,
+            'regions': regions['ec2'], 'regions_by_service': regions, 'live_test': LIVE_TEST}
 
 
 @app.get('/api/accounts', dependencies=[Depends(auth)])
@@ -593,14 +624,20 @@ def scan_one(session, profile, region, service):
 def instances(profile: str, service: str = 'all', region: str = 'all'):
     if service not in ('all', 'lightsail', 'ec2'):
         raise HTTPException(400, 'Unsupported service')
-    chosen = REGIONS if region == 'all' else [region]
-    for r in chosen:
-        check_region(r)
+    options = regional_options(profile)
+    chosen = options['ec2' if service == 'all' else service]
+    if region != 'all':
+        if region not in chosen:
+            raise HTTPException(400, 'Region is not enabled for the selected service')
+        chosen = [region]
+    if not chosen:
+        return {'items': [], 'errors': []}
     try:
         session = aws_session(profile)  # AssumeRole once per inventory request.
         rows, failures = [], []
         with ThreadPoolExecutor(max_workers=min(6, len(chosen))) as pool:
-            jobs = {pool.submit(scan_one, session, profile, r, service): r for r in chosen}
+            jobs = {pool.submit(scan_one, session, profile, r,
+                                'ec2' if service == 'all' and r not in options['lightsail'] else service): r for r in chosen}
             for job in as_completed(jobs):
                 try:
                     result, errs = job.result()
@@ -659,7 +696,7 @@ def _fetch_costs(profile):
 @app.post('/api/ip/check', dependencies=[Depends(auth)])
 def ip_check(data: IpCheck, request: Request):
     # Resolve the destination only through AWS inventory. Never accept arbitrary hosts/ports.
-    check_region(data.region)
+    check_region(data.region, data.profile, 'lightsail')
     if data.port not in (22, 80, 443):
         raise HTTPException(400, 'Port must be 22, 80 or 443')
     try:
@@ -699,9 +736,10 @@ def ip_check(data: IpCheck, request: Request):
 # V4: Lightsail static IP operations. Explicit confirmation for destructive release.
 @app.get('/api/lightsail/static-ips', dependencies=[Depends(auth)])
 def static_ips(profile: str | None = None, region: str = ''):
-    check_region(region)
+    selected = require_selected_profile(profile)
+    check_region(region, selected, 'lightsail')
     try:
-        api = client(require_selected_profile(profile), 'lightsail', region)
+        api = client(selected, 'lightsail', region)
         items, token = [], None
         for _ in range(30):
             kw = {'pageToken': token} if token else {}
@@ -721,7 +759,7 @@ def static_ips(profile: str | None = None, region: str = ''):
 
 @app.post('/api/lightsail/static-ip/action', dependencies=[Depends(auth)])
 def static_ip_action(data: StaticIpAction, request: Request):
-    check_region(data.region)
+    check_region(data.region, data.profile, 'lightsail')
     if data.action not in ('allocate', 'attach', 'detach', 'release'):
         raise HTTPException(400, 'Invalid static IP action')
     if data.action == 'attach' and not data.instance:
@@ -776,7 +814,7 @@ def ip_history(profile: str = '', region: str = '', instance: str = '', limit: i
 
 @app.get('/api/lightsail/allowance', dependencies=[Depends(auth)])
 def lightsail_allowance(profile: str, region: str, instance: str):
-    check_region(region)
+    check_region(region, profile, 'lightsail')
     try:
         api = client(profile, 'lightsail', region)
         inst = api.get_instance(instanceName=instance)['instance']

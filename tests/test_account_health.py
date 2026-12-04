@@ -7,6 +7,45 @@ from botocore.exceptions import ClientError
 from controlplane import quotas
 
 
+def test_auto_regions_use_account_discovery_and_filter_lightsail(control, monkeypatch):
+    web, client, headers, aws = control
+    monkeypatch.setattr(web, 'AUTO_REGIONS', True)
+    monkeypatch.setattr(web, 'REGIONS', list(web.DEFAULT_REGIONS))
+    aws.get_account_information.return_value = {'AccountCreatedDate': datetime(2019, 1, 2, tzinfo=timezone.utc)}
+    aws.describe_regions.return_value = {'Regions': [
+        {'RegionName': 'us-east-1', 'OptInStatus': 'opt-in-not-required'},
+        {'RegionName': 'ap-northeast-3', 'OptInStatus': 'opt-in-not-required'},
+        {'RegionName': 'ap-east-1', 'OptInStatus': 'opted-in'},
+        {'RegionName': 'ap-southeast-5', 'OptInStatus': 'not-opted-in'},
+    ]}
+    assert client.post('/api/key-accounts/activate', headers=headers, json={'alias':'default'}).is_success
+    assert set(client.get('/api/config').json()['regions']) == set(web.DEFAULT_REGIONS)
+    assert client.post('/api/account-health/refresh?profile=default', headers=headers).is_success
+    assert quotas.scan_one(web)
+    config = client.get('/api/config').json()
+    assert config['regions'] == ['ap-east-1', 'ap-northeast-3', 'us-east-1']
+    assert config['regions_by_service']['lightsail'] == ['ap-east-1', 'us-east-1']
+    assert client.get('/api/catalog?profile=default&region=ap-northeast-3&service=lightsail').status_code == 400
+    assert client.get('/api/catalog?profile=default&region=ap-southeast-5&service=ec2').status_code == 400
+    aws.get_bundles.assert_not_called()
+
+    scanned = []
+    monkeypatch.setattr(web, 'aws_session', lambda profile: None)
+
+    def scan(session, profile, region, service):
+        scanned.append((region, service))
+        return [], []
+
+    monkeypatch.setattr(web, 'scan_one', scan)
+    web.instances('default')
+    assert sorted(scanned) == [('ap-east-1', 'all'), ('ap-northeast-3', 'ec2'), ('us-east-1', 'all')]
+
+    monkeypatch.setattr(web, 'AUTO_REGIONS', False)
+    monkeypatch.setattr(web, 'REGIONS', ['us-east-1'])
+    assert client.get('/api/config').json()['regions'] == ['us-east-1']
+    assert client.get('/api/catalog?profile=default&region=ap-east-1&service=lightsail').status_code == 400
+
+
 def test_health_scan_pagination_unknowns_and_partial_permissions(control):
     web, client, headers, aws = control
     aws.get_account_information.return_value = {'AccountCreatedDate': datetime(2019, 1, 2, tzinfo=timezone.utc)}

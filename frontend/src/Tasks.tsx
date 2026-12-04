@@ -11,8 +11,11 @@ export type Catalog = {bundles?: {id: string; name: string; price_usd_per_month:
   subnets?: {SubnetId: string; VpcId: string; AvailabilityZone: string}[]; security_groups?: {GroupId: string; GroupName: string; VpcId: string}[];
   instance_types?: {InstanceType: string}[]; images?: {ImageId: string; Name: string}[]; key_pairs?: {KeyName: string}[]; launch_templates?: {LaunchTemplateId: string; LaunchTemplateName: string}[]};
 type Values = {names: string; launch: object; tags_json?: string; [key: string]: unknown};
-export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmitted: () => void; epoch: number}) {
-  const [service, setService] = useState(filters.service==='lightsail'?'lightsail':'ec2'), [mode, setMode] = useState('form'), [catalog, setCatalog] = useState<Catalog>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [reload, setReload] = useState(0);
+export function Create({filters, onServiceChange, onSubmitted, epoch}: {
+  filters: Filters; onServiceChange: (service:string)=>void; onSubmitted: () => void; epoch: number;
+}) {
+  const {service} = filters;
+  const [mode, setMode] = useState('form'), [catalog, setCatalog] = useState<Catalog>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [reload, setReload] = useState(0);
   const [form] = Form.useForm();
   const [importOpen,setImportOpen] = useState(false);
   const [lightsailFirewall,setLightsailFirewall] = useState<LightsailDraft>(defaultLightsailFirewall);
@@ -44,7 +47,7 @@ export function Create({filters, onSubmitted, epoch}: {filters: Filters; onSubmi
       .finally(() => {if (current) setLoading(false);});
     return () => {current = false;};
   }, [filters.profile, filters.region, service, specific, reload]);
-  return <Card title="创建实例与 DIY 初始化"><Alert type="info" message="选择具体区域后加载选项。启动模板版本必须固定；root 配置适用于 Linux。"/><Space wrap className="section"><Select aria-label="云服务" value={service} onChange={s => {setService(s); setCatalog(undefined); form.resetFields();setLightsailFirewall(defaultLightsailFirewall);}} options={['lightsail', 'ec2'].map(value => ({value, label: value}))}/><Button disabled={!specific} loading={loading} onClick={() => setReload(x => x+1)}>刷新区域选项</Button></Space><ErrorBox error={error}/>
+  return <Card title="创建实例与 DIY 初始化"><Alert type="info" message="选择具体区域后加载选项。启动模板版本必须固定；root 配置适用于 Linux。"/><Space wrap className="section"><Select aria-label="云服务" value={service} onChange={s => {onServiceChange(s); setCatalog(undefined); form.resetFields();setLightsailFirewall(defaultLightsailFirewall);}} options={['lightsail', 'ec2'].map(value => ({value, label: value}))}/><Button disabled={!specific} loading={loading} onClick={() => setReload(x => x+1)}>刷新区域选项</Button></Space><ErrorBox error={error}/>
     <Form form={form} layout="vertical" scrollToFirstError className="section" initialValues={{open_firewall:true, disk_gib: 20, public_ip: false, launch: {root_login: 'disabled', password_auth: false}}}
       onFinish={(values: Values) => void attempt(async () => {
         const {names, tags_json, ...options} = values;

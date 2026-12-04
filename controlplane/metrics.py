@@ -13,7 +13,7 @@ from fastapi import HTTPException
 def report(web, profile, region, service, instance, window='1h', timezone_name='UTC', period=300):
     if window not in ('5m','1h','24h','7d','30d','day','month') or service not in ('ec2','lightsail') or period not in (60,300):
         raise HTTPException(400, 'Unsupported traffic query')
-    web.check_region(region)
+    web.check_region(region, profile, service)
     web.valid_profile(profile)
     try:
         ZoneInfo(timezone_name)

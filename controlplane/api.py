@@ -35,7 +35,7 @@ def register(web):
         from .firewall import interfaces
         if profile not in resources.enabled_profiles(web):
             raise HTTPException(400,'请选择已启用的账户')
-        web.check_region(region)
+        web.check_region(region, profile)
         return {'items':interfaces(web.client(profile,'ec2',region),instance)}
 
     @router.get('/ec2/interfaces/network-context')
@@ -43,7 +43,7 @@ def register(web):
         from .firewall import interface_state, network_context
         if profile not in resources.enabled_profiles(web):
             raise HTTPException(400,'请选择已启用的账户')
-        web.check_region(region)
+        web.check_region(region, profile)
         api = web.client(profile,'ec2',region)
         return network_context(web,api,interface_state(api,instance,interface))
 
@@ -51,7 +51,7 @@ def register(web):
     def boot_history(profile: str, region: str, instance: str):
         if profile not in resources.enabled_profiles(web):
             raise HTTPException(400,'账户未启用')
-        web.check_region(region)
+        web.check_region(region, profile)
         account, partition = resources.identity(web,profile)
         key = '/'.join((partition,account,region,'ec2',instance))
         with web.db() as c:

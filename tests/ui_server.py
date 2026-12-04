@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.update(APP_PASSWORD='ui-smoke-password-1234', COOKIE_SECURE='false',
-                  DATA_DIR=tempfile.mkdtemp(prefix='awscc-ui-'), AWS_REGIONS='us-east-1', AWS_EC2_METADATA_DISABLED='true')
+                  DATA_DIR=tempfile.mkdtemp(prefix='awscc-ui-'), AWS_REGIONS='us-east-1,ap-northeast-3,eu-north-1',
+                  AWS_EC2_METADATA_DISABLED='true')
 import app
 from controlplane import telegram
 from controlplane.live_runs import PUBLIC_IMAGES

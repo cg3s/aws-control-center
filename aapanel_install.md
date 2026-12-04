@@ -39,7 +39,7 @@ chmod 600 .env
 APP_PASSWORD=替换为至少16位的随机强密码
 COOKIE_SECURE=true
 DATA_DIR=/app/data
-AWS_REGIONS=us-east-1,us-west-2,ap-northeast-1,ap-northeast-2,ap-southeast-1,eu-west-1
+AWS_REGIONS=auto
 ```
 
 `DATA_DIR=/app/data` 是容器内路径，保持这个值。Telegram 配置可以暂时留空。

@@ -228,7 +228,7 @@ def register(router, web):
     @router.get('/live-test/images')
     def images(profile: str, region: str):
         enabled(web)
-        web.check_region(region)
+        web.check_region(region, profile)
         if profile not in enabled_profiles(web):
             raise HTTPException(400,'请选择已启用的测试账户')
         try:
@@ -242,7 +242,7 @@ def register(router, web):
     @router.post('/live-test/runs')
     def create_run(data: Exercise):
         enabled(web)
-        web.check_region(data.region)
+        web.check_region(data.region, data.profile)
         if data.profile not in enabled_profiles(web):
             raise HTTPException(400,'请选择已启用的测试账户')
         account, partition = identity(web,data.profile)

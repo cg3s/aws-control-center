@@ -65,7 +65,7 @@ class Jobs:
         w.valid_profile(target['profile'])
         if target['profile'] not in resources.enabled_profiles(w):
             raise HTTPException(409, 'AWS account is disabled')
-        w.check_region(target['region'])
+        w.check_region(target['region'], target['profile'], target['service'])
         account, partition = resources.identity(w, target['profile'])
         target.update(account_id=account, partition=partition)
         payload = item.model_dump()

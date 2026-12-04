@@ -1,6 +1,6 @@
 import {useRef, useState} from 'react';
 import {Alert, Button, Card, Checkbox, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message} from 'antd';
-import {post, api, qs, Configuration, Resource} from './api';
+import {post, api, qs, Configuration, Resource, RegionsByService, regionLabel} from './api';
 import {attempt, ErrorBox, useRemote} from './shared';
 import {FirewallFields} from './FirewallFields';
 import {CompactList, useCompactLayout} from './Responsive';
@@ -71,13 +71,17 @@ function BootstrapEditor({template, close, refresh}: {template?: Configuration; 
   </Drawer>;
 }
 
-export function Configurations({kind, profile, epoch, refresh}: {kind: string; profile: string; epoch: number; refresh: () => void}) {
+export function Configurations({kind, profile, epoch, refresh, regionsByService}: {
+  kind: string; profile: string; epoch: number; refresh: () => void; regionsByService: RegionsByService;
+}) {
   const compactLayout = useCompactLayout();
   const formStart = useRef<HTMLDivElement>(null);
   const [form] = Form.useForm();
   const [simulation, setSimulation] = useState<Configuration>();
   const [editingTemplate, setEditingTemplate] = useState<Configuration>();
   const dynamic = Form.useWatch('dynamic', form);
+  const selectorService = Form.useWatch('selector_service', form);
+  const regionsFor = (service: string) => service === 'lightsail' ? regionsByService.lightsail : regionsByService.ec2;
   const {data, error} = useRemote<{items: Configuration[]}>('/configurations?'+qs({kind, profile}), epoch);
   const resources = useRemote<{items: Resource[]}>('/resources?'+qs({profiles: profile, limit: '500'}), epoch);
   const scripts = useRemote<{items: Configuration[]}>('/configurations?kind=script', epoch);
@@ -129,7 +133,23 @@ export function Configurations({kind, profile, epoch, refresh}: {kind: string; p
     {kind === 'bootstrap' && <BootstrapFields/>}
     {kind === 'script' && <><Form.Item name="body" label="Bash 脚本" rules={[{required: true}]}><Input.TextArea rows={10}/></Form.Item><Form.Item name="parameters_json" label="默认参数（环境变量 JSON，可选）"><Input.TextArea placeholder={'{"APP_PORT":"8080"}'}/></Form.Item><Form.Item name="timeout" label="超时秒数"><InputNumber min={1} max={1800}/></Form.Item><Form.Item name="idempotent" valuePropName="checked"><Checkbox>此脚本可重复执行</Checkbox></Form.Item><Alert type="info" message="参数以环境变量传入，可使用 $APP_PORT 等变量。AWSCC_INSTANCE、AWSCC_REGION、AWSCC_PROFILE 自动提供。超时或断线后不会自动重试。"/></>}
     {kind === 'connection' && <><Alert type="info" message="目标地址仅取自 AWS 实例信息。请通过可信渠道核对主机 SHA256 指纹后填写，指纹变化将阻止执行。"/><Form.Item name="resource_key" label="绑定实例（用于批量脚本自动选择此实例最新连接版本）"><Select allowClear options={resources.data?.items.map(r=>({value:r.resource_key,label:`${r.profile}/${r.region}/${r.name}`}))}/></Form.Item><Form.Item name="username" label="SSH 用户" rules={[{required: true}]}><Input/></Form.Item><Form.Item name="port" label="端口"><InputNumber min={1} max={65535}/></Form.Item><Form.Item name="address" label="连接地址"><Select options={[{value: 'public', label: 'AWS 公网 IP'}, {value: 'private', label: 'AWS 私网 IP'}]}/></Form.Item><Form.Item name="fingerprint" label="主机指纹 SHA256:..." rules={[{required: true}]}><Input/></Form.Item><Form.Item name="private_key" label="SSH 私钥（加密保存，不回显）"><Input.TextArea rows={5} autoComplete="off"/></Form.Item><Form.Item name="password" label="SSH 密码（可选，加密保存，不回显）"><Input.Password autoComplete="new-password"/></Form.Item><Form.Item name="sudo" valuePropName="checked"><Checkbox>使用 sudo -n 执行（需要免密 sudo）</Checkbox></Form.Item></>}
-    {kind === 'rule' && <><Form.Item name="dynamic" valuePropName="checked"><Checkbox>根据 AWS 标签动态选择实例</Checkbox></Form.Item>{dynamic?<><Form.Item name="tag_key" label="标签名称" rules={[{required:true}]}><Input placeholder="environment"/></Form.Item><Form.Item name="tag_value" label="标签值" rules={[{required:true}]}><Input placeholder="production"/></Form.Item><Form.Item name="selector_region" label="限制区域" initialValue="all"><Select options={['all',...new Set(resources.data?.items.map(r=>r.region))].map(value=>({value,label:value}))}/></Form.Item><Form.Item name="selector_service" label="限制服务" initialValue="all"><Select options={['all','ec2','lightsail'].map(value=>({value,label:value}))}/></Form.Item><Alert type="warning" message="规则将持续匹配新加入的标签实例，每条规则最多 100 台。自动执行模式也适用于未来匹配的实例；触发时会冻结目标清单。"/></>:<Form.Item name="targets" label="监控实例" rules={[{required: true}]}><Select mode="multiple" showSearch optionFilterProp="label" options={resources.data?.items.map(r => ({value: r.resource_key, label: `${r.profile} / ${r.region} / ${r.name}`}))}/></Form.Item>}
+    {kind === 'rule' && <><Form.Item name="dynamic" valuePropName="checked"><Checkbox>根据 AWS 标签动态选择实例</Checkbox></Form.Item>{dynamic ? <>
+      <Form.Item name="tag_key" label="标签名称" rules={[{required:true}]}><Input placeholder="environment"/></Form.Item>
+      <Form.Item name="tag_value" label="标签值" rules={[{required:true}]}><Input placeholder="production"/></Form.Item>
+      <Form.Item name="selector_service" label="限制服务" initialValue="all">
+        <Select onChange={service=>{
+          const region = form.getFieldValue('selector_region');
+          if (region && region !== 'all' && !regionsFor(service).includes(region)) form.setFieldValue('selector_region',undefined);
+        }} options={['all','ec2','lightsail'].map(value=>({value,label:value==='all'?'全部服务':value}))}/>
+      </Form.Item>
+      <Form.Item name="selector_region" label="限制区域" initialValue="all"
+        rules={[{required:true,message:'请选择区域范围'}]}>
+        <Select placeholder="选择区域范围" showSearch optionFilterProp="label" options={[
+          {value:'all',label:'全部区域'}, ...regionsFor(selectorService).map(value=>({value,label:regionLabel(value)})),
+        ]}/>
+      </Form.Item>
+      <Alert type="warning" message="规则将持续匹配新加入的标签实例，每条规则最多 100 台。自动执行模式也适用于未来匹配的实例；触发时会冻结目标清单。"/>
+    </> : <Form.Item name="targets" label="监控实例" rules={[{required: true}]}><Select mode="multiple" showSearch optionFilterProp="label" options={resources.data?.items.map(r => ({value: r.resource_key, label: `${r.profile} / ${r.region} / ${r.name}`}))}/></Form.Item>}
       <Form.Item name="aggregation" label="阈值作用范围" initialValue="instance"><Select options={[{value:'instance',label:'每个实例独立判断'},{value:'group',label:'选中实例合计判断，触发后对整个集合执行动作'}]}/></Form.Item>
       <Form.Item name="metric" label="指标"><Select options={[['total','入站加出站 GiB'],['inbound','入站 GiB'],['outbound','出站 GiB'],['rate_mbps','平均总速率 Mbps']].map(([value,label]) => ({value,label}))}/></Form.Item><Form.Item name="window" label="统计窗口"><Select options={[['5m','5 分钟'],['1h','1 小时'],['day','自然日'],['month','自然月']].map(([value,label]) => ({value,label}))}/></Form.Item>
       <Form.Item name="period" label="采样粒度" initialValue={300}><Select options={[{value:300,label:'5 分钟（EC2 / Lightsail）'},{value:60,label:'1 分钟（已开启详细监控的 EC2）'}]}/></Form.Item><Form.Item name="timezone" label="日/月边界时区"><Input placeholder="UTC 或 Asia/Shanghai"/></Form.Item><Form.Item name="threshold" label="触发阈值"><InputNumber min={0.001}/></Form.Item><Form.Item name="recovery" label="恢复阈值（默认触发值的 90%）"><InputNumber min={0}/></Form.Item><Form.Item name="consecutive" label="连续超限次数"><InputNumber min={1} max={100}/></Form.Item><Form.Item name="cooldown" label="冷却秒数"><InputNumber min={300}/></Form.Item><Form.Item name="daily_limit" label="每日最多触发次数"><InputNumber min={1} max={100}/></Form.Item>
